@@ -59,6 +59,8 @@ export type PcBatchView = {
   /** Selisih harga jual dan modal untuk barang yang sudah terjual. */
   soldProfit: number;
   oldestStockDays: number | null;
+  /** Selisih hari ke tempo: negatif = sudah lewat. */
+  dueDays: number;
 };
 
 function toView(batch: {
@@ -101,7 +103,8 @@ function toView(batch: {
     soldCount: sold.length,
     stockModal: stock.reduce((sum, item) => sum + item.costPrice, 0),
     soldProfit: sold.reduce((sum, item) => sum + ((item.salePrice ?? 0) > 0 ? (item.salePrice ?? 0) - item.costPrice : 0), 0),
-    oldestStockDays: stock.length > 0 ? Math.max(...stock.map((item) => item.ageDays ?? 0)) : null
+    oldestStockDays: stock.length > 0 ? Math.max(...stock.map((item) => item.ageDays ?? 0)) : null,
+    dueDays: Math.round((Date.parse(batch.tanggalTempo.toISOString().slice(0, 10)) - Date.parse(todayJakarta())) / DAY_MS)
   };
 }
 
@@ -151,5 +154,124 @@ export async function getPcBatchOptions() {
     return rows.map((row) => ({ id: row.id, nomorBatch: row.nomorBatch, supplier: row.supplier, tanggalMasuk: row.tanggalMasuk.toISOString().slice(0, 10) }));
   } catch {
     return [];
+  }
+}
+
+// ---------------------------------------------------------------------------------------------
+// Pengingat tempo dan rekap pembayaran Batch PC
+// ---------------------------------------------------------------------------------------------
+
+/** Barang yang rusak, hilang, atau diretur tidak ikut dibayar ke supplier (sama seperti aturan barang non-laptop di batch laptop). */
+const HELD_STATUSES = new Set(["DAMAGED", "LOST", "RETURNED"]);
+
+/** Tanggal hari ini menurut WIB (yyyy-mm-dd), supaya "lewat tempo" tidak bergeser oleh zona waktu server. */
+function todayJakarta() {
+  return new Intl.DateTimeFormat("en-CA", { timeZone: "Asia/Jakarta", year: "numeric", month: "2-digit", day: "2-digit" }).format(new Date());
+}
+
+export const PC_DUE_SOON_DAYS = 7;
+
+export type PcDueLevel = "overdue" | "today" | "soon";
+
+export type PcBatchDue = {
+  id: string;
+  nomorBatch: string;
+  supplier: string;
+  tanggalTempo: string;
+  /** Selisih hari ke tempo: negatif = sudah lewat. */
+  days: number;
+  level: PcDueLevel;
+  statusPembayaran: string;
+  itemCount: number;
+  /** Modal barang yang ikut dibayar (tanpa yang rusak/hilang/retur). */
+  payableModal: number;
+};
+
+export function pcDueText(days: number) {
+  if (days < 0) return `Lewat tempo ${Math.abs(days)} hari`;
+  if (days === 0) return "Jatuh tempo hari ini";
+  return `Tempo ${days} hari lagi`;
+}
+
+/**
+ * Batch PC yang belum lunas dan sudah lewat tempo atau tempo dalam PC_DUE_SOON_DAYS hari.
+ * Dihitung dari tanggal tempo, bukan dari status manual, jadi tidak bergantung pada ingat mengubah status.
+ */
+export async function getPcBatchDueReminders(): Promise<{ count: number; overdueCount: number; items: PcBatchDue[] }> {
+  try {
+    const today = Date.parse(todayJakarta());
+    const rows = await prisma.pcBatch.findMany({
+      where: { statusPembayaran: { not: "LUNAS" } },
+      include: { items: { select: { costPrice: true, status: true } } },
+      orderBy: { tanggalTempo: "asc" }
+    });
+    const items: PcBatchDue[] = rows
+      .map((row) => {
+        const due = Date.parse(row.tanggalTempo.toISOString().slice(0, 10));
+        const days = Math.round((due - today) / DAY_MS);
+        const payable = row.items.filter((item) => !HELD_STATUSES.has(item.status));
+        return {
+          id: row.id,
+          nomorBatch: row.nomorBatch,
+          supplier: row.supplier,
+          tanggalTempo: row.tanggalTempo.toISOString().slice(0, 10),
+          days,
+          level: (days < 0 ? "overdue" : days === 0 ? "today" : "soon") as PcDueLevel,
+          statusPembayaran: pcPaymentLabel[row.statusPembayaran],
+          itemCount: row.items.length,
+          payableModal: payable.reduce((sum, item) => sum + item.costPrice, 0)
+        };
+      })
+      .filter((item) => item.days <= PC_DUE_SOON_DAYS);
+    return { count: items.length, overdueCount: items.filter((item) => item.level === "overdue").length, items };
+  } catch {
+    return { count: 0, overdueCount: 0, items: [] };
+  }
+}
+
+export async function getPcBatchPaymentSummary(batchId: string) {
+  try {
+    const batch = await prisma.pcBatch.findUnique({
+      where: { id: batchId },
+      include: { items: { orderBy: { createdAt: "asc" } } }
+    });
+    if (!batch) return null;
+
+    const toRow = (item: (typeof batch.items)[number]) => ({
+      id: item.id,
+      name: item.name,
+      kindLabel: KIND_LABEL[item.catalogKind ?? item.category] ?? item.catalogKind ?? item.category,
+      spec: item.specification ?? item.brandModel ?? "",
+      condition: item.condition === "NEW" ? "Baru" : "Second",
+      costPrice: item.costPrice,
+      status: inventoryStatusLabel(item.status),
+      note: (item.notes ?? "").replace(/\s+/g, " ").trim()
+    });
+    const payable = batch.items.filter((item) => !HELD_STATUSES.has(item.status));
+    const held = batch.items.filter((item) => HELD_STATUSES.has(item.status));
+    const totalModal = batch.items.reduce((sum, item) => sum + item.costPrice, 0);
+    const netTransfer = payable.reduce((sum, item) => sum + item.costPrice, 0);
+    const days = Math.round((Date.parse(batch.tanggalTempo.toISOString().slice(0, 10)) - Date.parse(todayJakarta())) / DAY_MS);
+
+    return {
+      id: batch.id,
+      nomorBatch: batch.nomorBatch,
+      supplier: batch.supplier,
+      tanggalMasuk: batch.tanggalMasuk.toISOString().slice(0, 10),
+      tanggalTempo: batch.tanggalTempo.toISOString().slice(0, 10),
+      statusPembayaran: pcPaymentLabel[batch.statusPembayaran],
+      isPaid: batch.statusPembayaran === "LUNAS",
+      dueDays: days,
+      catatan: batch.catatan ?? "",
+      totalModal,
+      netTransfer,
+      totalHeld: totalModal - netTransfer,
+      stockCount: batch.items.filter((item) => item.status === "STOCK").length,
+      soldCount: batch.items.filter((item) => item.status === "SOLD").length,
+      payableItems: payable.map(toRow),
+      heldItems: held.map(toRow)
+    };
+  } catch {
+    return null;
   }
 }

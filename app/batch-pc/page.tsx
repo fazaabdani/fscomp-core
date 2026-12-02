@@ -2,7 +2,7 @@ import { CalendarDays, FileClock, PackagePlus, Plus, ReceiptText, Search } from 
 import Link from "next/link";
 import { formatRupiah } from "@/lib/api";
 import { canEditBatch, canViewPrice } from "@/lib/auth";
-import { getPcBatches, pcPaymentTone } from "@/lib/pc-batch-data";
+import { getPcBatches, pcDueText, pcPaymentTone } from "@/lib/pc-batch-data";
 import { getCurrentUser } from "@/lib/session";
 import { FlashNotice } from "../FlashNotice";
 import "../batch-psi/batch.css";
@@ -88,7 +88,7 @@ export default async function BatchPcPage({ searchParams }: { searchParams?: { q
               <div className="batchBody">
                 <div className="batchMeta">
                   <span><CalendarDays size={16} /> Masuk {batch.tanggalMasuk}</span>
-                  <span><FileClock size={16} /> Tempo {batch.tanggalTempo}</span>
+                  <span><FileClock size={16} /> Tempo {batch.tanggalTempo}{batch.statusPembayaran === "Lunas" ? "" : ` (${pcDueText(batch.dueDays)})`}</span>
                   <span><ReceiptText size={16} /> {batch.items.length} barang: {batch.stockCount} stok, {batch.soldCount} terjual</span>
                   {batch.oldestStockDays !== null ? <span><ReceiptText size={16} /> Stok tertua {batch.oldestStockDays} hari</span> : null}
                   {canSeePrice ? <span><ReceiptText size={16} /> Modal batch {formatRupiah(batch.totalModal)}</span> : null}
@@ -121,6 +121,7 @@ export default async function BatchPcPage({ searchParams }: { searchParams?: { q
                 {canManage ? (
                   <div className="batchActions">
                     <Link className="primaryButton" href={`/inventory?pcBatch=${batch.id}`}><PackagePlus size={16} /> Tambah Barang</Link>
+                    {currentUser?.role === "admin" ? <Link className="secondaryButton" href={`/batch-pc/${batch.id}/payment`}>Rekap Pembayaran</Link> : null}
                     <Link className="secondaryButton" href={`/batch-pc/${batch.id}/edit`}>Edit Batch</Link>
                     {currentUser?.role === "admin" && batch.items.length === 0 ? (
                       <form className="batchTrash" action={deletePcBatchAction.bind(null, batch.id)}>

@@ -1,5 +1,6 @@
 import type { User } from "./auth";
 import { getFinancePageData } from "./finance-page-data";
+import { getPcBatchDueReminders, pcDueText } from "./pc-batch-data";
 import { prisma } from "./prisma";
 import { displayUnitNumber } from "./unit-number";
 
@@ -55,7 +56,7 @@ export const assistantToolSchemas = [
     type: "function",
     function: {
       name: "get_batch_status",
-      description: "Status pembayaran dan tempo batch PSI (kedatangan unit dari supplier), boleh difilter nomor batch.",
+      description: "Status pembayaran dan tempo batch PSI (kedatangan unit laptop dari supplier) dan Batch PC (PC second/monitor), boleh difilter nomor batch. Tanpa filter: batch yang mendekati atau sudah lewat tempo.",
       parameters: {
         type: "object",
         properties: {
@@ -168,9 +169,33 @@ async function getBatchStatus(args: { nomorBatch?: string }) {
     take: 15
   });
 
-  if (batches.length === 0) return { batch: [], catatan: "Tidak ada batch yang cocok (atau tidak ada yang mendekati/lewat tempo)." };
+  const pcBatches = args.nomorBatch?.trim()
+    ? (await prisma.pcBatch.findMany({
+        where: { nomorBatch: { contains: args.nomorBatch.trim(), mode: "insensitive" } },
+        include: { _count: { select: { items: true } } },
+        orderBy: { tanggalTempo: "asc" },
+        take: 15
+      })).map((batch) => ({
+        nomorBatch: batch.nomorBatch,
+        supplier: batch.supplier,
+        tanggalMasuk: batch.tanggalMasuk.toISOString().slice(0, 10),
+        tanggalTempo: batch.tanggalTempo.toISOString().slice(0, 10),
+        statusPembayaran: batch.statusPembayaran.replaceAll("_", " "),
+        jumlahBarang: batch._count.items
+      }))
+    : (await getPcBatchDueReminders()).items.map((batch) => ({
+        nomorBatch: batch.nomorBatch,
+        supplier: batch.supplier,
+        tanggalTempo: batch.tanggalTempo,
+        keterangan: pcDueText(batch.days),
+        statusPembayaran: batch.statusPembayaran,
+        jumlahBarang: batch.itemCount
+      }));
+
+  if (batches.length === 0 && pcBatches.length === 0) return { batch: [], batchPc: [], catatan: "Tidak ada batch yang cocok (atau tidak ada yang mendekati/lewat tempo)." };
 
   return {
+    batchPc: pcBatches,
     batch: batches.map((batch) => ({
       nomorBatch: batch.nomorBatch,
       supplier: batch.supplier,

@@ -3,7 +3,10 @@ import "./styles/dashboard.css";
 import { Camera, ClipboardCheck, MonitorCog, Sparkles, TriangleAlert } from "lucide-react";
 import Link from "next/link";
 import { redirect } from "next/navigation";
+import { formatRupiah } from "@/lib/api";
+import { canViewPrice } from "@/lib/auth";
 import { getDashboardData } from "@/lib/db-data";
+import { getPcBatchDueReminders, pcDueText } from "@/lib/pc-batch-data";
 import { getUnitsMissingPhotos } from "@/lib/photo-missing-data";
 import { getDueDailyQcUnits } from "@/lib/qc-due-data";
 import { getCurrentUser } from "@/lib/session";
@@ -34,12 +37,14 @@ export default async function DashboardPage() {
   const currentUser = await getCurrentUser();
   if (currentUser?.role === "magang") redirect("/qc-harian");
 
-  const [{ stats, problemUnits, aiLogs, connected }, dueDailyQc, missingPhotos, softwareResolution] = await Promise.all([
+  const [{ stats, problemUnits, aiLogs, connected }, dueDailyQc, missingPhotos, softwareResolution, pcDue] = await Promise.all([
     getDashboardData(),
     getDueDailyQcUnits(),
     getUnitsMissingPhotos(),
-    getSoftwareResolutionUnits()
+    getSoftwareResolutionUnits(),
+    getPcBatchDueReminders()
   ]);
+  const canSeePrice = currentUser ? canViewPrice(currentUser) : false;
   const publicUrl = process.env.CORE_PUBLIC_URL ?? "https://core.fscomp.id";
   const groupedAiLogs = Array.from(aiLogs.reduce((groups, log) => {
     const logs = groups.get(log.unitNomor) ?? [];
@@ -63,6 +68,14 @@ export default async function DashboardPage() {
     ].join("\n")),
     "",
     "Mohon dicek hari ini."
+  ].join("\n");
+  const pcDueWaText = [
+    "*FS Comp Core - Tagihan Batch PC Mendekati Tempo*",
+    `Total: ${pcDue.count} batch (${pcDue.overdueCount} sudah lewat tempo)`,
+    "",
+    ...pcDue.items.map((batch, index) => `${index + 1}. ${batch.nomorBatch} - ${batch.supplier}\n   Tempo ${batch.tanggalTempo}: ${pcDueText(batch.days)}\n   ${batch.itemCount} barang${canSeePrice ? `, modal ${formatRupiah(batch.payableModal)}` : ""}`),
+    "",
+    "Mohon dicek dan dibayar, lalu ubah status batch jadi Lunas."
   ].join("\n");
   const missingPhotoWaText = [
     `*FS Comp Core - Unit Belum Ada Foto*`,
@@ -127,6 +140,32 @@ export default async function DashboardPage() {
         <article className="statCard"><TriangleAlert size={19} /><span>Perlu perhatian</span><strong>{stats.perluPerhatian}</strong></article>
         <article className="statCard"><MonitorCog size={19} /><span>QC harian hari ini</span><strong>{stats.qcHarian}</strong></article>
       </div>
+
+      {pcDue.count > 0 ? (
+        <section className={`panel ${pcDue.overdueCount > 0 ? "dangerPanel" : ""}`}>
+          <div className="panelHeader">
+            <div>
+              <p className="eyebrow">Tempo pembayaran Batch PC</p>
+              <h2>{pcDue.count} batch perlu dibayar{pcDue.overdueCount > 0 ? `, ${pcDue.overdueCount} sudah lewat tempo` : ""}</h2>
+            </div>
+            <div className="buttonCluster">
+              <CopyWaButton text={pcDueWaText} />
+              <Link className="secondaryButton" href="/batch-pc">Batch PC</Link>
+            </div>
+          </div>
+          <p className="dashHint">Dihitung dari tanggal tempo: lewat tempo atau tempo dalam 7 hari, dan belum berstatus Lunas. Kalau sudah dibayar, ubah statusnya jadi Lunas lewat Edit Batch.</p>
+          <FoldList items={pcDue.items}>{(batch) => (
+            <Link href={currentUser?.role === "admin" ? `/batch-pc/${batch.id}/payment` : "/batch-pc"} className="unitListItem" key={batch.id}>
+              <div>
+                <strong>{batch.nomorBatch} - {batch.supplier}</strong>
+                <small>Tempo {batch.tanggalTempo} / {pcDueText(batch.days)}</small>
+                <small>{batch.itemCount} barang{canSeePrice ? ` / modal ${formatRupiah(batch.payableModal)}` : ""}</small>
+              </div>
+              <span className={`statusPill ${batch.level === "soon" ? "yellow" : "red"}`}>{batch.level === "overdue" ? "Lewat tempo" : batch.level === "today" ? "Hari ini" : "Segera"}</span>
+            </Link>
+          )}</FoldList>
+        </section>
+      ) : null}
 
       <div className="dashTasks">
       <section className="panel dangerPanel">
