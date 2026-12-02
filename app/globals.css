@@ -5384,3 +5384,179 @@ body:has(.waAiPage) {
   .returLabelPage { page: retur-resi; padding: 0 !important; }
   .returLabel { border: none; width: 210mm; min-height: 296mm; }
 }
+
+/* ===== QC Harian: panel cetak label, kartu hasil QC bergambar ikon, folder baru di pemilih foto ===== */
+.qcSide {
+  display: grid;
+  gap: 18px;
+  align-content: start;
+  min-width: 0;
+}
+
+.labelPrintPanel {
+  display: grid;
+  gap: 10px;
+}
+
+.labelPrintControls {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  gap: 10px;
+  align-items: end;
+}
+
+.labelPrintControls label {
+  display: grid;
+  gap: 6px;
+}
+
+.labelPrintControls .primaryButton {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  white-space: nowrap;
+}
+
+.labelPrintPreview {
+  min-height: 0;
+  padding: 12px;
+  overflow-x: auto;
+}
+
+/* Salinan label untuk dicetak: tidak tampil di layar, hanya muncul saat tombol Cetak Label ditekan. */
+body > .labelPrintPortal {
+  display: none;
+}
+
+.qcResultCard {
+  display: grid;
+  gap: 8px;
+}
+
+.qcResultHead {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+}
+
+.qcResultHead .statusPill {
+  min-height: 24px;
+  padding: 3px 8px;
+}
+
+.qcIconGrid {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(64px, 1fr));
+  gap: 8px 6px;
+  padding-top: 4px;
+}
+
+.qcIcon {
+  position: relative;
+  display: grid;
+  justify-items: center;
+  gap: 3px;
+  padding: 8px 4px 6px;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  background: var(--surface-strong);
+  color: var(--ink);
+}
+
+.qcIcon em {
+  font-style: normal;
+  font-size: 10.5px;
+  font-weight: 700;
+  line-height: 1.1;
+  text-align: center;
+  color: var(--ink);
+}
+
+.qcIcon.ok {
+  border-color: color-mix(in srgb, var(--green) 55%, transparent);
+  background: color-mix(in srgb, var(--green) 14%, var(--surface-strong));
+}
+
+.qcIcon.warn {
+  border-color: color-mix(in srgb, var(--yellow) 65%, transparent);
+  background: color-mix(in srgb, var(--yellow) 16%, var(--surface-strong));
+}
+
+.qcIcon.bad {
+  border-color: color-mix(in srgb, var(--red) 65%, transparent);
+  background: color-mix(in srgb, var(--red) 16%, var(--surface-strong));
+}
+
+.qcIconMark {
+  position: absolute;
+  top: -5px;
+  right: -5px;
+  display: grid;
+  place-items: center;
+  width: 16px;
+  height: 16px;
+  border-radius: 50%;
+  color: #ffffff;
+}
+
+.qcIcon.ok .qcIconMark {
+  background: #1f9d63;
+}
+
+.qcIcon.warn .qcIconMark {
+  background: #c98a00;
+}
+
+.qcIcon.bad .qcIconMark {
+  background: #d9473a;
+}
+
+.qcIssueChips {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.qcIssueChips span {
+  padding: 3px 8px;
+  border: 1px solid color-mix(in srgb, var(--red) 45%, transparent);
+  border-radius: 6px;
+  background: color-mix(in srgb, var(--red) 14%, var(--surface-strong));
+  color: var(--ink);
+  font-size: 11.5px;
+  font-weight: 700;
+}
+
+.qcResultCard .qcResultNote {
+  margin: 0;
+  font-size: 12.5px;
+}
+
+.mediaPickerNewFolder {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  align-items: center;
+}
+
+.mediaPickerNewFolder input {
+  flex: 1 1 180px;
+  min-width: 0;
+}
+
+@media (max-width: 640px) {
+  .labelPrintControls {
+    grid-template-columns: 1fr;
+  }
+}
+
+@media print {
+  body[data-print-label] > *:not(.labelPrintPortal) {
+    display: none !important;
+  }
+
+  body[data-print-label] > .labelPrintPortal {
+    display: block !important;
+  }
+}

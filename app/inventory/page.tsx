@@ -6,6 +6,7 @@ import { formatDateInput, formatDateWib, inventoryStatusLabel, inventoryStatusTo
 import { canViewPrice } from "@/lib/auth";
 import { requireRole } from "@/lib/session";
 import { formatRupiah } from "@/lib/api";
+import { getPcBatchOptions } from "@/lib/pc-batch-data";
 import { createInventoryItemAction } from "./actions";
 import { FlashNotice } from "../FlashNotice";
 import "../kelola-sparepart/sparepart.css";
@@ -27,7 +28,7 @@ function categoryLabel(category: string) {
 const PAGE_STEP = 50;
 const INVENTORY_LIST_MAX = 400;
 
-export default async function InventoryPage({ searchParams }: { searchParams?: { error?: string; success?: string; q?: string; k?: string; s?: string; lim?: string } }) {
+export default async function InventoryPage({ searchParams }: { searchParams?: { error?: string; success?: string; q?: string; k?: string; s?: string; lim?: string; pcBatch?: string } }) {
   const currentUser = await requireRole(["admin", "teknisi", "sales"]);
   const canEditInventory = currentUser.role === "admin" || currentUser.role === "sales";
   const canSeePrice = canViewPrice(currentUser);
@@ -56,6 +57,9 @@ export default async function InventoryPage({ searchParams }: { searchParams?: {
       ]
     }))
   };
+  const pcBatches = await getPcBatchOptions();
+  // Dari tombol "Tambah Barang" di halaman Batch PC: formulir terbuka dan terisi dari batch itu.
+  const prefillPcBatch = pcBatches.find((batch) => batch.id === searchParams?.pcBatch);
   const [items, statsRows, matchCount, units, batches] = await Promise.all([
     prisma.inventoryItem.findMany({
       where,
@@ -151,7 +155,7 @@ export default async function InventoryPage({ searchParams }: { searchParams?: {
         <Link className={`spChip ${onlyStock ? "on" : ""}`} href={listHref({ s: onlyStock ? "" : "stok" })}>Hanya yang stok</Link>
       </div>
 
-      <details className="spFold" open={searchParams?.error ? true : undefined}>
+      <details className="spFold" open={searchParams?.error || prefillPcBatch ? true : undefined}>
         <summary>Tambah barang masuk</summary>
         <div className="spFoldBody">
           <form className="formGrid" action={createInventoryItemAction}>
@@ -165,7 +169,7 @@ export default async function InventoryPage({ searchParams }: { searchParams?: {
 
         <div className="numberGrid">
           <label>Kategori
-            <select name="category" defaultValue="SSD">
+            <select name="category" defaultValue={prefillPcBatch ? "PC_SET" : "SSD"}>
               {categories.map((category) => <option value={category} key={category}>{categoryLabel(category)}</option>)}
             </select>
           </label>
@@ -179,11 +183,11 @@ export default async function InventoryPage({ searchParams }: { searchParams?: {
 
         <div className="numberGrid">
           <label>Serial number / SN<input name="serialNumber" placeholder="SN barang dari supplier" /></label>
-          <label>Supplier / distributor<input name="supplier" placeholder="Nama distributor / toko supplier" required /></label>
+          <label>Supplier / distributor<input name="supplier" placeholder="Nama distributor / toko supplier" defaultValue={prefillPcBatch?.supplier ?? ""} required /></label>
         </div>
 
         <div className="numberGrid">
-          <label>Tanggal beli<input name="purchaseDate" type="date" defaultValue={formatDateInput(new Date())} required /></label>
+          <label>Tanggal beli<input name="purchaseDate" type="date" defaultValue={prefillPcBatch?.tanggalMasuk ?? formatDateInput(new Date())} required /></label>
           <label>Harga modal<input name="costPrice" inputMode="numeric" type="number" min="0" step="1000" placeholder="0" /></label>
         </div>
 
@@ -210,7 +214,14 @@ export default async function InventoryPage({ searchParams }: { searchParams?: {
           </label>
         </div>
 
-        <label>Datang dalam batch (opsional, untuk PC set / monitor dari kiriman supplier yang sama dengan laptop)
+        <label>Batch PC (untuk PC second, monitor, dan barang non-laptop dari satu nota supplier)
+          <select name="pcBatchId" defaultValue={prefillPcBatch?.id ?? ""}>
+            <option value="">Di luar batch PC</option>
+            {pcBatches.map((batch) => <option value={batch.id} key={batch.id}>{batch.nomorBatch} - {batch.supplier}</option>)}
+          </select>
+        </label>
+
+        <label>Batch laptop (opsional, hanya bila barang ini datang bersama kiriman laptop)
           <select name="batchId" defaultValue="">
             <option value="">Di luar batch</option>
             {batches.map((batch) => <option value={batch.id} key={batch.id}>{batch.nomorBatch} - {batch.supplier}</option>)}

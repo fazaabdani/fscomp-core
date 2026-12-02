@@ -3,6 +3,7 @@ import { Edit3, Save } from "lucide-react";
 import type { InventoryItemStatus, WarrantyDurationUnit } from "@prisma/client";
 import { notFound } from "next/navigation";
 import { prisma } from "@/lib/prisma";
+import { getPcBatchOptions } from "@/lib/pc-batch-data";
 import { formatDateInput, formatDateWib, inventoryStatusLabel, warrantyInfo, warrantyUnitLabel } from "@/lib/inventory";
 import { requireRole } from "@/lib/session";
 import { CATALOG_KINDS, KIND_LABEL } from "@/lib/katalog-pc";
@@ -31,6 +32,7 @@ export default async function EditInventoryItemPage({
 }) {
   await requireRole(["admin", "sales"]);
 
+  const pcBatches = await getPcBatchOptions();
   const [item, units, batches] = await Promise.all([
     prisma.inventoryItem.findUnique({ where: { id: params.id } }),
     prisma.unit.findMany({
@@ -118,7 +120,14 @@ export default async function EditInventoryItemPage({
           </label>
         </div>
 
-        <label>Datang dalam batch (opsional)
+        <label>Batch PC (untuk PC second, monitor, dan barang non-laptop dari satu nota supplier)
+          <select name="pcBatchId" defaultValue={item.pcBatchId ?? ""}>
+            <option value="">Di luar batch PC</option>
+            {pcBatches.map((batch) => <option value={batch.id} key={batch.id}>{batch.nomorBatch} - {batch.supplier}</option>)}
+          </select>
+        </label>
+
+        <label>Batch laptop (opsional)
           <select name="batchId" defaultValue={item.batchId ?? ""}>
             <option value="">Di luar batch</option>
             {batches.map((batch) => <option value={batch.id} key={batch.id}>{batch.nomorBatch} - {batch.supplier}</option>)}

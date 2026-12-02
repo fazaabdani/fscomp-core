@@ -329,6 +329,19 @@
 
   .paymentPage .panelHeader {
     margin-bottom: 7px !important;
+    /* Judul bagian jangan tertinggal sendirian di bawah halaman: harus ikut baris pertama. */
+    break-after: avoid;
+    page-break-after: avoid;
+  }
+
+  /* Daftar baris dibuat block (bukan grid) saat cetak supaya pemecahan halaman Chrome mengikuti baris demi baris;
+     tiap baris tetap tidak terpotong (break-inside: avoid). */
+  .paymentPage .paymentRows {
+    display: block !important;
+  }
+
+  .paymentPage .paymentRows > * + * {
+    margin-top: 3px !important;
   }
 
   .paymentPage .panelHeader h2 {

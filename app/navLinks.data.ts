@@ -59,6 +59,7 @@ export function getNavEntries(currentUser: NavUser): NavEntry[] {
   return [
     { kind: "link", href: "/", label: "Dashboard", show: !isMagang },
     { kind: "link", href: "/batch-psi", label: "Batch", show: !isMagang },
+    { kind: "link", href: "/batch-pc", label: "Batch PC", show: !isMagang },
     { kind: "group", label: "QC", links: qcLinks },
     { kind: "link", href: "/katalog", label: "Katalog", show: true },
     { kind: "link", href: "/label", label: "Label QR", show: true },

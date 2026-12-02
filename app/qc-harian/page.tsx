@@ -1,9 +1,12 @@
 import { Bluetooth, Camera, CheckCircle2, Keyboard, Mic, Usb, Volume2, Wifi } from "lucide-react";
-import Link from "next/link";
 import { getQcHarianPageData } from "@/lib/db-data";
+import { getUnitLabel } from "@/lib/label-data";
 import { canChangeDailyQcStockLocation } from "@/lib/auth";
 import { requireRole } from "@/lib/session";
+import { UnitLabelCard } from "../label/UnitLabelCard";
 import { createDailyQcAction } from "./actions";
+import { LabelPrintPanel } from "./LabelPrintPanel";
+import { QcResultCard } from "./QcResultCard";
 import { QcUnitSelect } from "./QcUnitSelect";
 import { StockLocationField } from "./StockLocationField";
 
@@ -24,6 +27,7 @@ export default async function QcHarianPage({ searchParams }: { searchParams?: { 
   const currentUser = await requireRole(["admin", "teknisi", "sales", "magang"]);
   const { units, dailyQcs } = await getQcHarianPageData();
   const selectedUnit = units.find((unit) => unit.id === searchParams?.unit) ?? units[0];
+  const labelUnit = selectedUnit ? await getUnitLabel(selectedUnit.id) : null;
 
   return (
     <section className="pageStack">
@@ -183,38 +187,29 @@ export default async function QcHarianPage({ searchParams }: { searchParams?: { 
           <button className="primaryButton" type="submit" disabled={units.length === 0}>Simpan QC Harian</button>
         </form>
 
-        <section className="panel">
-          <div className="panelHeader">
-            <div>
-              <p className="eyebrow">Riwayat terbaru</p>
-              <h2>Hasil QC harian</h2>
+        <div className="qcSide">
+          {labelUnit ? (
+            <LabelPrintPanel
+              unitNumber={labelUnit.nomorUnit}
+              simple={<UnitLabelCard unit={labelUnit} mode="simple" />}
+              qc={<UnitLabelCard unit={labelUnit} mode="qc" />}
+            />
+          ) : null}
+
+          <section className="panel">
+            <div className="panelHeader">
+              <div>
+                <p className="eyebrow">Riwayat terbaru</p>
+                <h2>Hasil QC harian</h2>
+              </div>
             </div>
-          </div>
-          <div className="noteList">
-            {dailyQcs.length === 0 ? (
-              <div className="emptyState">Belum ada hasil QC harian. Simpan QC pertama dari form di kiri.</div>
-            ) : dailyQcs.map((qc) => {
-              return (
-                <Link className="note linkNote" href={`/unit/${qc.unitId}`} key={qc.id}>
-                  <strong>Unit {qc.unit?.nomorUnit} - {qc.masihLolos}</strong>
-                  <small>{qc.unit?.model}</small>
-                  <p>{qc.kondisiHariIni}</p>
-                  <div className="miniMetrics">
-                    <span>SSD {qc.ssdHealth}%</span>
-                    <span>Battery {qc.batteryHealth}%</span>
-                    <span>{qc.screenCondition}</span>
-                  </div>
-                  <div className="miniMetrics">
-                    <span>{qc.windowsVersion}</span>
-                    <span>Office {qc.officeStatus}</span>
-                    <span>{qc.partitionCount} partisi</span>
-                  </div>
-                  <small>{qc.tanggal} oleh {qc.checker}</small>
-                </Link>
-              );
-            })}
-          </div>
-        </section>
+            <div className="noteList">
+              {dailyQcs.length === 0 ? (
+                <div className="emptyState">Belum ada hasil QC harian. Simpan QC pertama dari form di kiri.</div>
+              ) : dailyQcs.map((qc) => <QcResultCard qc={qc} key={qc.id} />)}
+            </div>
+          </section>
+        </div>
       </div>
     </section>
   );

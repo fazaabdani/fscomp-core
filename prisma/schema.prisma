@@ -226,6 +226,24 @@ model BatchPSI {
   inventoryItems InventoryItem[]
 }
 
+// Batch khusus PC second dan barang non-laptop. Sengaja terpisah dari BatchPSI supaya angka laptop
+// (dashboard, rekap pembayaran, retur, skor supplier) tidak tercampur.
+model PcBatch {
+  id               String        @id @default(cuid())
+  nomorBatch       String        @unique
+  supplier         String
+  tanggalMasuk     DateTime
+  tanggalTempo     DateTime
+  statusPembayaran PaymentStatus @default(BELUM_JATUH_TEMPO)
+  catatan          String?
+  createdAt        DateTime      @default(now())
+  updatedAt        DateTime      @updatedAt
+
+  items InventoryItem[]
+
+  @@index([tanggalMasuk])
+}
+
 model Unit {
   id                   String     @id @default(cuid())
   nomorUnit            String
@@ -361,6 +379,10 @@ model InventoryItem {
   batchId               String?
   batch                 BatchPSI?             @relation(fields: [batchId], references: [id], onDelete: SetNull)
 
+  // Batch PC: kiriman PC/monitor/non-laptop dari satu nota supplier, terpisah dari batch laptop (BatchPSI).
+  pcBatchId             String?
+  pcBatch               PcBatch?              @relation(fields: [pcBatchId], references: [id], onDelete: SetNull)
+
   unit                  Unit?                 @relation(fields: [unitId], references: [id])
   createdBy             User?                 @relation(fields: [createdById], references: [id])
   pcComponent           PcComponent?
@@ -372,6 +394,7 @@ model InventoryItem {
   @@index([purchaseDate])
   @@index([catalogPublic, catalogKind])
   @@index([batchId])
+  @@index([pcBatchId])
 }
 
 model PcComponent {

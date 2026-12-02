@@ -1,6 +1,6 @@
 "use client";
 
-import { Images, Loader2, SlidersHorizontal, Trash2, Upload, X } from "lucide-react";
+import { FolderPlus, Images, Loader2, SlidersHorizontal, Trash2, Upload, X } from "lucide-react";
 import { useEffect, useState } from "react";
 import { PhotoEditor, type PhotoItem } from "./PhotoEditor";
 
@@ -27,6 +27,35 @@ export function MediaPicker({
   const [loading, setLoading] = useState(false);
   const [uploading, setUploading] = useState(false);
   const [editing, setEditing] = useState<PhotoItem | null>(null);
+  const [newFolderName, setNewFolderName] = useState("");
+  const [creatingFolder, setCreatingFolder] = useState(false);
+  const [folderError, setFolderError] = useState("");
+
+  async function createFolder() {
+    const name = newFolderName.trim();
+    if (!name || creatingFolder) return;
+    setCreatingFolder(true);
+    setFolderError("");
+    try {
+      const response = await fetch("/api/media/folder", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ name, parentId: folderId })
+      });
+      const json = await response.json().catch(() => ({}));
+      if (!response.ok || !json.folder) {
+        setFolderError(response.status === 403 ? "Akun ini tidak boleh membuat folder." : "Folder gagal dibuat, coba lagi.");
+        return;
+      }
+      setNewFolderName("");
+      // Langsung masuk ke folder baru supaya foto yang diupload berikutnya tersimpan di sana.
+      setFolderId(json.folder.id);
+    } catch {
+      setFolderError("Folder gagal dibuat, periksa koneksi.");
+    } finally {
+      setCreatingFolder(false);
+    }
+  }
 
   useEffect(() => {
     if (!open) return;
@@ -138,6 +167,27 @@ export function MediaPicker({
                     </button>
                   ))}
                 </div>
+
+                <div className="mediaPickerNewFolder">
+                  <input
+                    type="text"
+                    value={newFolderName}
+                    maxLength={120}
+                    placeholder={data.folder ? `Folder baru di dalam ${data.folder.name}` : "Nama folder baru"}
+                    aria-label="Nama folder baru"
+                    onChange={(event) => setNewFolderName(event.target.value)}
+                    onKeyDown={(event) => {
+                      if (event.key === "Enter") {
+                        event.preventDefault();
+                        void createFolder();
+                      }
+                    }}
+                  />
+                  <button type="button" className="secondaryButton" disabled={creatingFolder || newFolderName.trim().length === 0} onClick={() => void createFolder()}>
+                    {creatingFolder ? <Loader2 size={16} className="spinIcon" /> : <FolderPlus size={16} />} Buat Folder
+                  </button>
+                </div>
+                {folderError ? <div className="infoBox dangerInfo">{folderError}</div> : null}
 
                 <label className={`secondaryButton mediaPickerUploadButton ${uploading ? "isDisabled" : ""}`}>
                   {uploading ? <Loader2 size={16} className="spinIcon" /> : <Upload size={16} />} {uploading ? "Mengupload..." : "Upload Foto Baru ke Folder Ini"}

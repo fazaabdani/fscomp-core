@@ -71,3 +71,42 @@ Dampak pada rancangan (menggantikan bagian 4 dan 7 yang mengusulkan kolom `produ
 - **Migrasi** `202611180001_katalog_pc_inventori` (aditif, idempoten) dijalankan manual di produksi lebih dulu; cadangan database penuh: `~/db-pra-katalog-pc-20261118.sql.gz` di server toko.
 - **PC set 1-A6 dipindah ke Inventori** sebagai item `cpcset6dc34f8cf9c76e8bc5` (PC set, Second, Rp5.700.000, isi paket "monitor 22 inci", foto dari unit). **Tidak dihapus dari sisi keuangan:** Unit 1-A6 dan batch `NISA-2026-10-06` (modal Rp4.400.000, status pembayaran belum jatuh tempo) tetap utuh agar tagihan supplier dan riwayat QC tidak hilang. Unit itu disembunyikan dari katalog laptop publik dan sitemap lewat aturan nama model "PC SET". Konsekuensi: di dalam sistem PC set tercatat dua kali (Unit dan Inventori); jangan dihitung ganda. Saat PC set terjual, tandai item Inventori sebagai Terjual dan selesaikan Unit 1-A6 (usul: setelah supplier NISA ISOL dibayar, Unit/batch itu diarsipkan).
 - **Belum diisi owner:** garansi per barang (kolom kosong, tidak ditampilkan), isi paket lain (foto PC set menunjukkan keyboard, mouse, mousepad; belum dikonfirmasi ikut dijual), kondisi second/baru untuk komponen Rakit PC (nama "HARDDISK 2ND", "SSD 2ND" mengindikasikan second, tapi komponen Rakit PC belum punya kolom kondisi), foto barang lain.
+
+## 10. ANALISIS (2 Des 2026): batch tersendiri untuk PC second, bisa dilihat seperti batch laptop
+
+Permintaan owner: PC second punya batch sendiri supaya jelas kapan masuk dan bisa dilihat seperti laptop. Ini melanjutkan keputusan 18 Nov (laptop tidak boleh tercampur), bukan membatalkannya.
+
+**Keadaan sekarang (dicek di produksi 2 Des 2026)**
+- Hanya 1 PC aktif: PC set + monitor 22 inci (Nisa Isol), modal Rp4.400.000, jual Rp5.700.000, masuk 6 Okt 2026, **belum laku 57 hari** (median laptop laku 7 hari). Volume PC kecil dan sesekali.
+- PC itu tercatat dua kali: `InventoryItem` (tampil di katalog PC) dan `Unit` 1-A6 di batch laptop `NISA-2026-10-06` (disembunyikan dari katalog laptop). Dari 70 `BatchPSI`, hanya 1 yang punya `InventoryItem`.
+- `InventoryItem` sudah punya `batchId` opsional (form Inventori: "Datang dalam batch") dan halaman `/batch-psi` menampilkan barang non-laptop itu di bagian "Non-laptop dalam batch ini" (koreksi 2 Des: analisis awal salah menyebut tidak ada). Tapi barang itu menumpang di batch laptop: tempo dan status bayar ikut batch laptop, dan tidak ada daftar batch khusus PC.
+
+**Tiga pilihan**
+| | Cara | Dampak ke laptop | Usaha |
+|---|---|---|---|
+| A | Tambah kolom `jenis` (LAPTOP/PC) di `BatchPSI`, PC masuk daftar batch yang sama | **Menyentuh** dashboard, rekap pembayaran, retur, skor supplier: semuanya harus disaring per jenis. Berlawanan dengan aturan "laptop tidak tercampur" | Sedang, risiko tinggi |
+| B (disarankan) | Model baru `PcBatch` + `InventoryItem.pcBatchId`; halaman `/batch-pc` sendiri | **Nol**: laptop tidak diubah | ±0,5–1 hari, migrasi aditif |
+| C | Hanya tampilkan `InventoryItem` di halaman batch laptop lewat `batchId` yang sudah ada | Mencampur angka PC ke batch laptop, tempo dan status bayar tidak terpisah | Kecil, tapi tidak memenuhi tujuan |
+
+**Rancangan B**
+- `PcBatch`: `nomorBatch` (unik, pola `SUPPLIER-TANGGAL` seperti laptop), `supplier`, `tanggalMasuk`, `tanggalTempo`, `statusPembayaran` (pakai enum `PaymentStatus` yang sudah ada), `catatan`.
+- Halaman `/batch-pc`: daftar kartu mirip batch laptop (supplier, tanggal masuk, jumlah barang, total modal, terjual/stok, umur stok, status bayar) dan detail batch (daftar barang, laba per barang, rekap pembayaran). Submenu "Batch PC" di bawah Batch.
+- Form Inventori: pilih batch PC (menggantikan pilihan batch laptop untuk non-laptop); satu nota boleh memuat banyak barang (PC + monitor + aksesoris).
+- Tanpa QC laptop; status stok/terjual cukup dari `InventoryItem.status`.
+
+**Perlu diputuskan owner sebelum dikerjakan**
+1. Setuju pilihan B (model batch PC terpisah)?
+2. Nasib Unit 1-A6 + batch laptop `NISA-2026-10-06` (modal Rp4,4 jt, tagihan "belum jatuh tempo" masih ikut rekap laptop): usul dipindah ke `PcBatch` dan batch laptop lamanya dihapus setelah tempo/status bayarnya disalin, supaya tidak dihitung ganda. Ini mengubah rekap laptop sebanyak satu batch.
+3. Satu nota sering memuat laptop dan PC sekaligus, atau terpisah? Kalau sering campur, perlu cara menautkan dua batch ke satu tagihan.
+4. Tempo/status bayar PC perlu dicatat seperti laptop, atau cukup tanggal masuk dan modal?
+
+## 11. KEPUTUSAN OWNER dan IMPLEMENTASI (2 Des 2026): Batch PC terpisah
+
+Keputusan owner: (1) setuju pilihan B (model batch PC terpisah); (2) PC set 1-A6 dan batch laptop `NISA-2026-10-06` dipindah ke batch PC; (3) nota PC dan laptop terpisah; (4) tempo dan status bayar PC dicatat seperti laptop.
+
+Yang dibangun:
+- Model `PcBatch` (`nomorBatch` unik, `supplier`, `tanggalMasuk`, `tanggalTempo`, `statusPembayaran` memakai enum `PaymentStatus`, `catatan`) dan kolom `InventoryItem.pcBatchId` (opsional, SET NULL). Migrasi `202612020001_batch_pc` aditif dan idempoten; dijalankan manual di produksi lebih dulu (cadangan `~/db-pra-batch-pc-20261202.sql.gz` di server toko), baru kode dideploy.
+- Halaman `/batch-pc` (daftar kartu seperti batch laptop: supplier, masuk, tempo, jumlah barang, stok, modal, umur stok, status bayar), `/batch-pc/new`, `/batch-pc/[id]/edit`. Menu "Batch PC" di bawah "Batch". Nomor batch boleh kosong (otomatis `SUPPLIER-TAHUN-BULAN-TANGGAL`).
+- Tombol "Tambah Barang" di batch membuka Inventori dengan formulir terisi (kategori PC set, supplier, tanggal masuk). Formulir tambah dan edit Inventori punya pilihan "Batch PC"; pilihan batch laptop tetap ada (untuk barang yang datang bersama kiriman laptop).
+- Batch hanya bisa dihapus (admin, konfirmasi username) bila kosong; barang tidak pernah ikut terhapus.
+- Tidak termasuk: pengingat tempo batch PC di dashboard dan rekap pembayaran per batch PC (belum diminta).

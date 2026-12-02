@@ -66,6 +66,13 @@ async function validBatchId(formData: FormData) {
   return batch?.id ?? null;
 }
 
+async function validPcBatchId(formData: FormData) {
+  const id = text(formData, "pcBatchId");
+  if (!id || !entityId.safeParse(id).success) return null;
+  const batch = await prisma.pcBatch.findUnique({ where: { id }, select: { id: true } });
+  return batch?.id ?? null;
+}
+
 export async function createInventoryItemAction(formData: FormData) {
   const user = await requireRole(["admin", "teknisi", "sales"]);
   if (!inventoryFormSchema.safeParse(formValues(formData)).success) redirect("/inventory?error=invalid-input");
@@ -109,11 +116,13 @@ export async function createInventoryItemAction(formData: FormData) {
       notes: text(formData, "notes") || null,
       ...catalogFields(formData),
       batchId: await validBatchId(formData),
+      pcBatchId: await validPcBatchId(formData),
       createdById: dbUser?.id ?? null
     }
   });
 
   revalidatePath("/inventory");
+  revalidatePath("/batch-pc");
   redirect("/inventory?success=created");
 }
 
@@ -157,12 +166,14 @@ export async function updateInventoryItemAction(itemId: string, formData: FormDa
       costPrice: Math.max(0, numberValue(formData, "costPrice")),
       notes: text(formData, "notes") || null,
       ...catalogFields(formData),
-      batchId: await validBatchId(formData)
+      batchId: await validBatchId(formData),
+      pcBatchId: await validPcBatchId(formData)
     }
   });
 
   revalidatePath("/inventory");
   revalidatePath("/batch-psi");
+  revalidatePath("/batch-pc");
   revalidatePath("/katalog/pc");
   revalidatePath(`/inventory/${itemId}/edit`);
   redirect("/inventory?success=updated");
