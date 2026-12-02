@@ -177,7 +177,7 @@ export default async function QcHarianPage({ searchParams }: { searchParams?: { 
             </label>
           </div>
           <div className="infoBox compactInfo">
-            Status otomatis: layar yang lolos hanya <strong>Normal</strong> dan <strong>White spot</strong>. Selain itu otomatis tidak lolos dan masuk candidate retur.
+            Status otomatis: layar yang lolos hanya <strong>Normal</strong> dan <strong>White spot</strong>. Selain itu otomatis tidak lolos dan masuk candidate retur; unit candidate retur tidak wajib QC dan hilang dari daftar ini.
             Urusan software/kelengkapan seperti OS, driver, jam, aplikasi, partisi, Office, karet bawah, trackpoint, keyboard backlight, dan cat ringan dibuat reminder penyelesaian, bukan langsung menggagalkan hardware.
           </div>
           <label>

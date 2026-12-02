@@ -289,7 +289,8 @@ export async function getQcHarianPageData() {
     const dbUnits = await prisma.unit.findMany({
       where: {
         soldAt: null,
-        statusObservasi: { not: "RETUR_DISTRIBUTOR" }
+        // Unit kandidat retur / retur distributor tidak wajib QC harian dan tidak tampil di daftar QC.
+        statusObservasi: { notIn: ["CANDIDATE_RETUR", "RETUR_DISTRIBUTOR"] }
       },
       orderBy: [{ nomorUnit: "asc" }],
       select: {

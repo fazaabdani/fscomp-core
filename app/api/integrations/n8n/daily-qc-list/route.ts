@@ -32,7 +32,8 @@ export async function GET(request: Request) {
   const units = await prisma.unit.findMany({
     where: {
       soldAt: null,
-      statusObservasi: { not: "RETUR_DISTRIBUTOR" }
+      // Kandidat retur / retur distributor tidak wajib QC harian.
+      statusObservasi: { notIn: ["CANDIDATE_RETUR", "RETUR_DISTRIBUTOR"] }
     },
     select: {
       id: true,
