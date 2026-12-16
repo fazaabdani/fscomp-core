@@ -8,6 +8,7 @@ import { requireRole } from "@/lib/session";
 import { entityId, formValues, nonNegativeInteger, optionalText, requiredText, z } from "@/lib/form-validation";
 import { inferLicenseType, inferLicenseVersion, licenseDisplayName } from "@/lib/licenses";
 import { saleProfitSplit } from "@/lib/profit-split";
+import { hasBundledBagAndMouse, itemTotals, sameItems } from "@/lib/sale-items";
 import { PACKAGE_CATEGORY, buildPackageLines, cleanLineText, componentsMissingCost, warrantyLabel } from "@/lib/pc-package";
 import { PAYMENT_METHODS, clampMarketplaceFee, itemsMissingCost, marketplaceNameValue, paymentStatus } from "@/lib/sale-payments";
 
@@ -33,7 +34,7 @@ function textArray(formData: FormData, key: string) {
 }
 
 function warrantyText(formData: FormData, key: string, fallbackAmount: number, fallbackUnit: "minggu" | "bulan", allowEmpty = false) {
-  if (allowEmpty && !text(formData, `${key}Amount`)) return "Tidak ada";
+  if (allowEmpty && !(numberValue(formData, `${key}Amount`) > 0)) return "Tidak ada";
   const amount = Math.max(1, numberValue(formData, `${key}Amount`) || fallbackAmount);
   const unitInput = text(formData, `${key}Unit`).toLowerCase();
   const unit = unitInput === "minggu" || unitInput === "bulan" ? unitInput : fallbackUnit;
@@ -55,13 +56,6 @@ function dateValue(rawDate: string) {
   if (!rawDate) return null;
   const date = new Date(`${rawDate}T00:00:00+07:00`);
   return Number.isNaN(date.getTime()) ? null : date;
-}
-
-function hasBundledBagAndMouse(items: { name: string; qty: number }[]) {
-  const normalizedItems = items.map((item) => ({ name: item.name.toLowerCase(), qty: item.qty }));
-  const hasBag = normalizedItems.some((item) => item.qty > 0 && item.name.includes("tas"));
-  const hasMouse = normalizedItems.some((item) => item.qty > 0 && item.name.includes("mouse"));
-  return hasBag && hasMouse;
 }
 
 function processorGeneration(processor: string) {
@@ -187,6 +181,41 @@ function leadSourceValue(value: string) {
   return LEAD_SOURCES.includes(value) ? value : null;
 }
 
+// Serial number & garansi per baris: isian kasir, atau otomatis dari data inventaris yang ditautkan.
+async function readItemRows(formData: FormData) {
+  const itemNames = textArray(formData, "itemName");
+  const itemCategories = textArray(formData, "itemCategory");
+  const itemQty = numberArray(formData, "itemQty");
+  const itemPrices = numberArray(formData, "itemPrice");
+  const itemCosts = numberArray(formData, "itemCost");
+  const itemInventoryIds = textArray(formData, "itemInventoryId");
+  const itemSerials = textArray(formData, "itemSerial");
+  const itemWarranties = textArray(formData, "itemWarranty");
+  const linkedIds = itemInventoryIds.filter(Boolean);
+  const inventoryInfo = new Map<string, { serialNumber: string | null; warrantyDuration: number; warrantyDurationUnit: string }>();
+  if (linkedIds.length > 0) {
+    const rows = await prisma.inventoryItem.findMany({
+      where: { id: { in: linkedIds } },
+      select: { id: true, serialNumber: true, warrantyDuration: true, warrantyDurationUnit: true }
+    });
+    for (const row of rows) inventoryInfo.set(row.id, row);
+  }
+  return itemNames.map((name, index) => {
+    const inventoryItemId = itemInventoryIds[index] || null;
+    const linked = inventoryItemId ? inventoryInfo.get(inventoryItemId) : undefined;
+    return {
+      name,
+      category: itemCategories[index] || "BONUS",
+      qty: inventoryItemId ? 1 : Math.max(0, itemQty[index] || 0),
+      unitPrice: Math.max(0, itemPrices[index] || 0),
+      unitCost: Math.max(0, itemCosts[index] || 0),
+      inventoryItemId,
+      serialNumber: cleanLineText(itemSerials[index] || linked?.serialNumber || "", 80),
+      warrantyNote: cleanLineText(itemWarranties[index] || (linked ? warrantyLabel(linked.warrantyDuration, linked.warrantyDurationUnit) : ""), 60)
+    };
+  });
+}
+
 export async function createSaleAction(formData: FormData) {
   const currentUser = await requireRole(["admin", "teknisi", "sales"]);
   const standalone = text(formData, "saleMode") === "STANDALONE";
@@ -220,14 +249,6 @@ export async function createSaleAction(formData: FormData) {
   const warrantyHardware = packageMode
     ? "Per komponen"
     : standalone ? warrantyText(formData, "warrantyHardware", 3, "bulan", true) : warrantyText(formData, "warrantyHardware", 3, "minggu");
-  const itemNames = textArray(formData, "itemName");
-  const itemCategories = textArray(formData, "itemCategory");
-  const itemQty = numberArray(formData, "itemQty");
-  const itemPrices = numberArray(formData, "itemPrice");
-  const itemCosts = numberArray(formData, "itemCost");
-  const itemInventoryIds = textArray(formData, "itemInventoryId");
-  const itemSerials = textArray(formData, "itemSerial");
-  const itemWarranties = textArray(formData, "itemWarranty");
   const packageName = cleanLineText(text(formData, "packageName"), 120);
   const packagePrice = numberValue(formData, "packagePrice");
   const selectedLicenseType = licenseTypeValue(text(formData, "licenseType"));
@@ -277,30 +298,7 @@ export async function createSaleAction(formData: FormData) {
 
   if (packageMode && packagePrice <= 0) redirect(`${errorPath}?error=paket-harga`);
 
-  // Serial number & garansi per baris: isian kasir, atau otomatis dari data inventaris yang ditautkan.
-  const linkedIds = itemInventoryIds.filter(Boolean);
-  const inventoryInfo = new Map<string, { serialNumber: string | null; warrantyDuration: number; warrantyDurationUnit: string }>();
-  if (linkedIds.length > 0) {
-    const rows = await prisma.inventoryItem.findMany({
-      where: { id: { in: linkedIds } },
-      select: { id: true, serialNumber: true, warrantyDuration: true, warrantyDurationUnit: true }
-    });
-    for (const row of rows) inventoryInfo.set(row.id, row);
-  }
-  const rowItems = itemNames.map((name, index) => {
-    const inventoryItemId = itemInventoryIds[index] || null;
-    const linked = inventoryItemId ? inventoryInfo.get(inventoryItemId) : undefined;
-    return {
-      name,
-      category: itemCategories[index] || "BONUS",
-      qty: inventoryItemId ? 1 : Math.max(0, itemQty[index] || 0),
-      unitPrice: Math.max(0, itemPrices[index] || 0),
-      unitCost: Math.max(0, itemCosts[index] || 0),
-      inventoryItemId,
-      serialNumber: cleanLineText(itemSerials[index] || linked?.serialNumber || "", 80),
-      warrantyNote: cleanLineText(itemWarranties[index] || (linked ? warrantyLabel(linked.warrantyDuration, linked.warrantyDurationUnit) : ""), 60)
-    };
-  });
+  const rowItems = await readItemRows(formData);
   const components = rowItems.filter((item) => item.name && item.qty > 0);
   const items = packageMode
     ? buildPackageLines(packageName, packagePrice, components)
@@ -498,7 +496,8 @@ export async function updateSaleAction(saleId: string, formData: FormData) {
     where: { id: saleId },
     select: {
       id: true, unitId: true, subtotal: true, dpAmount: true, voidedAt: true, location: true, packageMode: true, warrantySoftware: true, warrantyHardware: true,
-      grossProfit: true, costPrice: true, marketplaceFee: true, marketplaceName: true,
+      grossProfit: true, costPrice: true, marketplaceFee: true, marketplaceName: true, soldPrice: true,
+      items: { orderBy: { createdAt: "asc" } },
       _count: { select: { payments: true } }
     }
   });
@@ -520,17 +519,48 @@ export async function updateSaleAction(saleId: string, formData: FormData) {
   const buyerPhone = text(formData, "buyerPhone");
   const buyerAddress = text(formData, "buyerAddress");
   const notes = text(formData, "notes");
+  // Item (nama, qty, harga, modal) hanya boleh diubah admin. Kalau tidak ada yang berubah, angka nota tidak disentuh.
+  let nextItems: Awaited<ReturnType<typeof readItemRows>> | null = null;
+  let subtotal = sale.subtotal;
+  let costDelta = 0;
+  if (currentUser.role === "admin" && formData.has("itemsEditable") && sale.items.length > 0) {
+    const rows = (await readItemRows(formData)).filter((item) => item.name && item.qty > 0);
+    const submitted = sale.packageMode
+      ? buildPackageLines(cleanLineText(text(formData, "packageName"), 120), numberValue(formData, "packagePrice"), rows)
+      : rows;
+    if (!sameItems(sale.items, submitted)) {
+      const totals = itemTotals(submitted);
+      if (sale.packageMode && numberValue(formData, "packagePrice") <= 0) redirect(`${errorPath}?error=paket-harga`);
+      if (submitted.length === 0 || totals.subtotal <= 0) redirect(`${errorPath}?error=item-wajib`);
+      if (!standalone && !submitted.some((item) => item.category === "LAPTOP")) redirect(`${errorPath}?error=item-wajib`);
+      const missingCost = sale.packageMode ? componentsMissingCost(rows) : itemsMissingCost(submitted);
+      if (missingCost.length > 0 && text(formData, "confirmZeroCost") !== "on") {
+        redirect(`${errorPath}?error=modal-kosong&detail=${encodeURIComponent(missingCost.map((item) => item.name).join(", ").slice(0, 200))}`);
+      }
+      nextItems = submitted;
+      subtotal = totals.subtotal;
+      // Selisih (bukan hitung ulang) supaya koreksi laba yang pernah dibuat pada nota ini tidak hilang.
+      costDelta = totals.cost - itemTotals(sale.items).cost;
+    }
+  }
+  const subtotalDelta = subtotal - sale.subtotal;
+
   // Kalau transaksi sudah punya riwayat pembayaran, total dibayar dikelola lewat riwayat itu
-  // (tambah/hapus pembayaran di nota), bukan diedit manual di sini.
-  const dpAmount = sale._count.payments > 0
-    ? sale.dpAmount
-    : paymentMethod === "DP" ? Math.min(Math.max(0, numberValue(formData, "dpAmount")), sale.subtotal) : sale.subtotal;
+  // (tambah/hapus pembayaran di nota), bukan diedit manual di sini. Pengecualian: admin mencentang
+  // "sesuaikan pembayaran" untuk membetulkan salah ketik harga pada nota yang pembayarannya cuma satu.
+  const adjustPayment = Boolean(nextItems) && sale._count.payments === 1 && text(formData, "adjustPayment") === "on";
+  if (nextItems && !adjustPayment && sale._count.payments > 0 && sale.dpAmount > subtotal) redirect(`${errorPath}?error=lebih-bayar`);
+  const dpAmount = adjustPayment
+    ? subtotal
+    : sale._count.payments > 0
+      ? sale.dpAmount
+      : paymentMethod === "DP" ? Math.min(Math.max(0, numberValue(formData, "dpAmount")), subtotal) : subtotal;
   // Potongan marketplace memengaruhi laba, jadi cuma admin yang boleh mengubahnya (sama seperti lokasi).
   // Halaman edit lama (belum di-refresh) tidak mengirim field ini -> jangan sampai menghapus potongan yang ada.
   const canEditMarketplace = currentUser.role === "admin" && formData.has("marketplaceName");
   const marketplaceName = canEditMarketplace ? marketplaceNameValue(text(formData, "marketplaceName")) : (sale.marketplaceName ?? "");
   const marketplaceFee = canEditMarketplace
-    ? (marketplaceName ? clampMarketplaceFee(numberValue(formData, "marketplaceFee"), sale.subtotal) : 0)
+    ? (marketplaceName ? clampMarketplaceFee(numberValue(formData, "marketplaceFee"), subtotal) : 0)
     : sale.marketplaceFee;
   const feeDelta = marketplaceFee - sale.marketplaceFee;
   // Transaksi paket: garansi per komponen ada di baris item, jangan ditimpa dari form ini.
@@ -549,26 +579,71 @@ export async function updateSaleAction(saleId: string, formData: FormData) {
     ? requestedLocation
     : sale.location;
 
-  await prisma.sale.update({
-    where: { id: saleId },
-    data: {
-      location,
-      paymentMethod,
-      buyerName: buyerName || null,
-      buyerPhone: buyerPhone || null,
-      buyerAddress: buyerAddress || null,
-      dpAmount,
-      marketplaceName: marketplaceName || null,
-      marketplaceFee,
-      grossProfit: sale.grossProfit - feeDelta,
-      costPrice: sale.costPrice + feeDelta,
-      warrantySoftware,
-      warrantyHardware,
-      notes: notes || null,
-      lastEditedById: dbUser?.id ?? null,
-      lastEditedAt: new Date()
-    }
-  });
+  const saleData = {
+    location,
+    paymentMethod,
+    buyerName: buyerName || null,
+    buyerPhone: buyerPhone || null,
+    buyerAddress: buyerAddress || null,
+    dpAmount,
+    subtotal,
+    soldPrice: sale.soldPrice + subtotalDelta,
+    marketplaceName: marketplaceName || null,
+    marketplaceFee,
+    grossProfit: sale.grossProfit + subtotalDelta - costDelta - feeDelta,
+    costPrice: sale.costPrice + costDelta + feeDelta,
+    warrantySoftware,
+    warrantyHardware,
+    notes: notes || null,
+    lastEditedById: dbUser?.id ?? null,
+    lastEditedAt: new Date()
+  };
+
+  try {
+    await prisma.$transaction(async (tx) => {
+      await tx.sale.update({ where: { id: saleId }, data: saleData });
+      if (adjustPayment) await tx.salePayment.updateMany({ where: { saleId }, data: { amount: subtotal } });
+      if (!nextItems) return;
+
+      const linkedBefore = sale.items.flatMap((item) => (item.inventoryItemId ? [item.inventoryItemId] : []));
+      const linkedAfter = nextItems.flatMap((item) => (item.inventoryItemId ? [item.inventoryItemId] : []));
+      // Barang yang dikeluarkan dari nota kembali jadi stok.
+      const released = linkedBefore.filter((id) => !linkedAfter.includes(id));
+      if (released.length > 0) {
+        await tx.inventoryItem.updateMany({ where: { id: { in: released }, status: "SOLD" }, data: { status: "STOCK", buyerName: null, buyerPhone: null } });
+      }
+      for (const id of linkedAfter.filter((value) => !linkedBefore.includes(value))) {
+        const updated = await tx.inventoryItem.updateMany({
+          where: { id, status: "STOCK" },
+          data: { status: "SOLD", buyerName: buyerName || null, buyerPhone: buyerPhone || null }
+        });
+        if (updated.count === 0) throw new Error("inventaris-sudah-terjual");
+      }
+
+      // Tulis ulang barisnya dengan waktu berurutan supaya urutan di nota sama dengan urutan di form.
+      const baseTime = Math.min(...sale.items.map((item) => item.createdAt.getTime()));
+      await tx.saleItem.deleteMany({ where: { saleId } });
+      await tx.saleItem.createMany({
+        data: nextItems.map((item, index) => ({
+          saleId,
+          name: item.name,
+          category: item.category,
+          qty: item.qty,
+          unitPrice: item.unitPrice,
+          unitCost: item.unitCost,
+          lineTotal: item.qty * item.unitPrice,
+          lineCost: item.qty * item.unitCost,
+          inventoryItemId: item.inventoryItemId,
+          serialNumber: item.serialNumber || null,
+          warrantyNote: item.warrantyNote || null,
+          createdAt: new Date(baseTime + index)
+        }))
+      });
+    });
+  } catch (error) {
+    if (error instanceof Error && error.message === "inventaris-sudah-terjual") redirect(`${errorPath}?error=inventaris-sudah-terjual`);
+    redirect(`${errorPath}?error=gagal-simpan`);
+  }
 
   revalidatePath(`/sales/${saleId}/receipt`);
   revalidatePath(`/nota/${saleId}`);

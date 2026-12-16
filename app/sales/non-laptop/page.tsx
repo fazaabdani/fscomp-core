@@ -115,10 +115,10 @@ export default async function NonLaptopCashierPage({ searchParams }: { searchPar
         <div className="panelSubsection formGrid">
           <div><p className="eyebrow">Nota</p><h3>Garansi dan catatan</h3></div>
           <div className="numberGrid">
-            <label>Garansi hardware<input name="warrantyHardwareAmount" type="number" min="0" defaultValue={3} /></label>
+            <label>Garansi hardware<input name="warrantyHardwareAmount" type="number" inputMode="numeric" min="0" placeholder="Kosong = tanpa garansi" /></label>
             <label>Periode<select name="warrantyHardwareUnit" defaultValue="bulan"><option value="minggu">Minggu</option><option value="bulan">Bulan</option></select></label>
           </div>
-          <small className="formHint">Kosongkan Garansi hardware kalau barang/jasa ini memang tidak ada garansi.</small>
+          <small className="formHint">Isi lama garansi sesuai barang. Dikosongkan atau 0 berarti tanpa garansi.</small>
           <label>Catatan<textarea name="notes" placeholder="Detail barang, layanan, garansi, atau informasi aktivasi." /></label>
           <LeadSourceSubmit icon={<Receipt size={16} />} label="Simpan dan Buat Nota" pendingLabel="Menyimpan transaksi..." />
         </div>

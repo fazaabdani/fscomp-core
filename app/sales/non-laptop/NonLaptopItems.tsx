@@ -16,7 +16,11 @@ type Row = {
   cost: string;
   serial: string;
   warranty: string;
+  // Baris laptop pada nota unit: nama, qty, dan modal dikunci; hanya harga jual yang bisa dikoreksi.
+  locked?: boolean;
 };
+
+export type InitialItem = Omit<Row, "key">;
 
 const CATEGORIES: [string, string][] = [
   ["LISENSI", "Lisensi"],
@@ -60,11 +64,15 @@ const num = (value: string) => {
   return Number.isFinite(parsed) ? parsed : 0;
 };
 
-export function NonLaptopItems({ stockItems }: { stockItems: StockOption[] }) {
-  const [rows, setRows] = useState<Row[]>(initialRows);
-  const [pkg, setPkg] = useState(false);
-  const [packageName, setPackageName] = useState("Paket PC rakitan");
-  const [packagePrice, setPackagePrice] = useState("");
+export function NonLaptopItems({ stockItems, edit }: {
+  stockItems: StockOption[];
+  // Diisi saat dipakai di halaman Edit Nota: baris berisi item nota yang sudah ada, mode paket tidak bisa diganti.
+  edit?: { rows: InitialItem[]; packageMode: boolean; packageName: string; packagePrice: number };
+}) {
+  const [rows, setRows] = useState<Row[]>(() => (edit ? edit.rows.map((row) => ({ ...row, key: nextKey++ })) : initialRows()));
+  const [pkg, setPkg] = useState(edit?.packageMode ?? false);
+  const [packageName, setPackageName] = useState(edit?.packageName ?? "Paket PC rakitan");
+  const [packagePrice, setPackagePrice] = useState(edit ? String(edit.packagePrice) : "");
   const stockById = useMemo(() => new Map(stockItems.map((item) => [item.id, item])), [stockItems]);
 
   const update = (key: number, patch: Partial<Row>) => setRows((current) => current.map((row) => (row.key === key ? { ...row, ...patch } : row)));
@@ -106,17 +114,19 @@ export function NonLaptopItems({ stockItems }: { stockItems: StockOption[] }) {
           <p className="eyebrow">Daftar Item</p>
           <h3>Barang atau layanan yang dijual</h3>
         </div>
-        <label className="checkTile nlPackageToggle">
-          <input type="checkbox" name="packageMode" checked={pkg} onChange={(event) => togglePackage(event.target.checked)} />
-          <span><strong>Penjualan paket (PC rakitan)</strong><small>Nota hanya menampilkan total paket + daftar komponen dengan S/N dan garansi</small></span>
-        </label>
+        {edit ? null : (
+          <label className="checkTile nlPackageToggle">
+            <input type="checkbox" name="packageMode" checked={pkg} onChange={(event) => togglePackage(event.target.checked)} />
+            <span><strong>Penjualan paket (PC rakitan)</strong><small>Nota hanya menampilkan total paket + daftar komponen dengan S/N dan garansi</small></span>
+          </label>
+        )}
       </div>
 
       {pkg ? (
         <div className="nlPackageBox">
           <label>Nama paket<input name="packageName" value={packageName} onChange={(event) => setPackageName(event.target.value)} maxLength={120} placeholder="Paket PC rakitan Ryzen 5 + RTX 4060" /></label>
-          <label>Harga paket (total, Rp)<input name="packagePrice" type="number" inputMode="numeric" min="0" step="1000" value={packagePrice} onChange={(event) => setPackagePrice(event.target.value)} placeholder="Contoh: 34500000" /></label>
-          <button type="button" className="secondaryButton compactButton" onClick={applyTemplate}><Cpu size={15} /> Isi template komponen PC</button>
+          <label>Harga paket (total, Rp)<input name="packagePrice" type="number" inputMode="numeric" min="0" step="any" value={packagePrice} onChange={(event) => setPackagePrice(event.target.value)} placeholder="Contoh: 34500000" /></label>
+          {edit ? null : <button type="button" className="secondaryButton compactButton" onClick={applyTemplate}><Cpu size={15} /> Isi template komponen PC</button>}
         </div>
       ) : null}
 
@@ -124,9 +134,9 @@ export function NonLaptopItems({ stockItems }: { stockItems: StockOption[] }) {
         {rows.map((row, index) => (
           <div className="nlRow" key={row.key}>
             <label className="nlName">Item {index + 1}
-              <input name="itemName" value={row.name} onChange={(event) => update(row.key, { name: event.target.value })} placeholder="Nama barang/layanan" />
+              <input name="itemName" value={row.name} readOnly={row.locked} onChange={(event) => update(row.key, { name: event.target.value })} placeholder="Nama barang/layanan" />
             </label>
-            <label className="nlInv">Stok inventaris
+            <label className="nlInv" hidden={row.locked}>Stok inventaris
               <select name="itemInventoryId" value={row.inventoryId} onChange={(event) => pickInventory(row, event.target.value)}>
                 <option value="">Tidak terhubung inventaris</option>
                 {stockItems.map((stock) => (
@@ -134,23 +144,24 @@ export function NonLaptopItems({ stockItems }: { stockItems: StockOption[] }) {
                 ))}
               </select>
             </label>
-            <label>Kategori
+            <label hidden={row.locked}>Kategori
               <select name="itemCategory" value={row.category} onChange={(event) => update(row.key, { category: event.target.value })}>
                 {CATEGORIES.map(([value, label]) => <option value={value} key={value}>{label}</option>)}
+                {CATEGORIES.some(([value]) => value === row.category) ? null : <option value={row.category}>{row.category}</option>}
               </select>
             </label>
             <label>Qty
-              <input name="itemQty" type="number" min="0" value={row.inventoryId ? "1" : row.qty} readOnly={Boolean(row.inventoryId)} onChange={(event) => update(row.key, { qty: event.target.value })} />
+              <input name="itemQty" type="number" min="0" value={row.inventoryId ? "1" : row.qty} readOnly={row.locked || Boolean(row.inventoryId)} onChange={(event) => update(row.key, { qty: event.target.value })} />
             </label>
             {pkg ? (
               <input name="itemPrice" type="hidden" value="0" />
             ) : (
               <label>Jual/pcs
-                <input name="itemPrice" type="number" inputMode="numeric" min="0" step="1000" value={row.price} onChange={(event) => update(row.key, { price: event.target.value })} />
+                <input name="itemPrice" type="number" inputMode="numeric" min="0" step="any" value={row.price} onChange={(event) => update(row.key, { price: event.target.value })} />
               </label>
             )}
             <label>Modal/pcs <b className="nlRequired">wajib</b>
-              <input name="itemCost" type="number" inputMode="numeric" min="0" step="1000" value={row.cost} onChange={(event) => update(row.key, { cost: event.target.value })} />
+              <input name="itemCost" type="number" inputMode="numeric" min="0" step="any" value={row.cost} readOnly={row.locked} onChange={(event) => update(row.key, { cost: event.target.value })} />
             </label>
             <label>Serial number
               <input name="itemSerial" value={row.serial} onChange={(event) => update(row.key, { serial: event.target.value })} maxLength={80} placeholder="S/N (opsional)" />
@@ -158,7 +169,7 @@ export function NonLaptopItems({ stockItems }: { stockItems: StockOption[] }) {
             <label>Garansi
               <input name="itemWarranty" value={row.warranty} onChange={(event) => update(row.key, { warranty: event.target.value })} maxLength={60} placeholder="mis. 3 tahun" />
             </label>
-            <button type="button" className="iconButton nlRemove" onClick={() => remove(row.key)} aria-label={`Hapus item ${index + 1}`} title="Hapus baris"><Trash2 size={16} /></button>
+            {row.locked ? null : <button type="button" className="iconButton nlRemove" onClick={() => remove(row.key)} aria-label={`Hapus item ${index + 1}`} title="Hapus baris"><Trash2 size={16} /></button>}
           </div>
         ))}
       </div>
