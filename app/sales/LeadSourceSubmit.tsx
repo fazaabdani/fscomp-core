@@ -2,15 +2,16 @@
 
 import { useEffect, useRef, useState, type ReactNode } from "react";
 import { useFormStatus } from "react-dom";
-import { Globe, HelpCircle, Instagram, Loader2, MessageCircle, Share2, ShoppingBag, Store, Users } from "lucide-react";
+import { Globe, HelpCircle, Instagram, Loader2, Megaphone, MessageCircle, Share2, ShoppingBag, Store, Users } from "lucide-react";
 
 // Asal pembeli WAJIB dipilih lewat popup sebelum transaksi disimpan, supaya laporan "dari mana pembeli datang" selalu terisi.
 // Nilainya dikirim lewat input tersembunyi `leadSource`; server menolak transaksi tanpa nilai yang sah.
 export const LEAD_SOURCE_OPTIONS = [
   { id: "KATALOG", label: "Katalog online", hint: "Dari website katalog", icon: Globe },
   { id: "WHATSAPP", label: "WhatsApp", hint: "Chat langsung / link dari WA", icon: MessageCircle },
-  { id: "INSTAGRAM", label: "Instagram", hint: "Dari akun fscomp.id", icon: Instagram },
-  { id: "TIKTOK_FB", label: "TikTok / Facebook", hint: "Dari konten atau iklan", icon: Share2 },
+  { id: "INSTAGRAM", label: "Instagram", hint: "Postingan fscomp.id, bukan iklan", icon: Instagram },
+  { id: "TIKTOK_FB", label: "TikTok / Facebook", hint: "Dari konten, bukan iklan", icon: Share2 },
+  { id: "IKLAN_META", label: "Iklan Meta", hint: "Lihat iklan bersponsor di FB / IG", icon: Megaphone },
   { id: "TOKO", label: "Datang ke toko", hint: "Walk-in, tanpa chat dulu", icon: Store },
   { id: "MARKETPLACE", label: "Marketplace", hint: "Shopee, TikTok Shop, dll.", icon: ShoppingBag },
   { id: "REFERRAL", label: "Teman / referral", hint: "Direkomendasikan orang", icon: Users },

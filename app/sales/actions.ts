@@ -176,7 +176,7 @@ async function notifySaleToN8n(payload: {
   }
 }
 
-const LEAD_SOURCES = ["KATALOG", "WHATSAPP", "INSTAGRAM", "TIKTOK_FB", "TOKO", "MARKETPLACE", "REFERRAL", "LAINNYA"];
+const LEAD_SOURCES = ["KATALOG", "WHATSAPP", "INSTAGRAM", "TIKTOK_FB", "IKLAN_META", "TOKO", "MARKETPLACE", "REFERRAL", "LAINNYA"];
 function leadSourceValue(value: string) {
   return LEAD_SOURCES.includes(value) ? value : null;
 }
