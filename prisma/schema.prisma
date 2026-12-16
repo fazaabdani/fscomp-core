@@ -235,6 +235,10 @@ model PcBatch {
   tanggalMasuk     DateTime
   tanggalTempo     DateTime
   statusPembayaran PaymentStatus @default(BELUM_JATUH_TEMPO)
+  // Titip jual: supplier baru ditagih saat barang terjual (sebesar modal barang terjual), tanpa jatuh tempo tanggal.
+  titipJual        Boolean       @default(false)
+  // Total yang sudah dibayar/disetor ke supplier (Rp), untuk menghitung sisa tagihan.
+  sudahDibayar     Int           @default(0)
   catatan          String?
   createdAt        DateTime      @default(now())
   updatedAt        DateTime      @updatedAt

@@ -79,7 +79,7 @@ export default async function BatchPcPage({ searchParams }: { searchParams?: { q
               <summary className="batchSummary">
                 <span className="batchSumCode">{batch.nomorBatch}</span>
                 <strong className="batchSumName">{batch.supplier}</strong>
-                <span className="batchSumDates">Masuk {batch.tanggalMasuk} · Tempo {batch.tanggalTempo}</span>
+                <span className="batchSumDates">Masuk {batch.tanggalMasuk} · {batch.titipJual ? "Titip jual" : `Tempo ${batch.tanggalTempo}`}</span>
                 <span className="batchSumCount">{batch.items.length} barang · {batch.stockCount} stok</span>
                 {canSeePrice ? <span className="batchSumModal">{formatRupiah(batch.totalModal)}</span> : null}
                 <span className={`statusPill ${pcPaymentTone[batch.statusPembayaran] ?? "yellow"}`}>{batch.statusPembayaran}</span>
@@ -88,12 +88,17 @@ export default async function BatchPcPage({ searchParams }: { searchParams?: { q
               <div className="batchBody">
                 <div className="batchMeta">
                   <span><CalendarDays size={16} /> Masuk {batch.tanggalMasuk}</span>
-                  <span><FileClock size={16} /> Tempo {batch.tanggalTempo}{batch.statusPembayaran === "Lunas" ? "" : ` (${pcDueText(batch.dueDays)})`}</span>
+                  {batch.titipJual ? (
+                    <span><FileClock size={16} /> Titip jual: dibayar setelah terjual</span>
+                  ) : (
+                    <span><FileClock size={16} /> Tempo {batch.tanggalTempo}{batch.statusPembayaran === "Lunas" ? "" : ` (${pcDueText(batch.dueDays)})`}</span>
+                  )}
                   <span><ReceiptText size={16} /> {batch.items.length} barang: {batch.stockCount} stok, {batch.soldCount} terjual</span>
                   {batch.oldestStockDays !== null ? <span><ReceiptText size={16} /> Stok tertua {batch.oldestStockDays} hari</span> : null}
                   {canSeePrice ? <span><ReceiptText size={16} /> Modal batch {formatRupiah(batch.totalModal)}</span> : null}
                   {canSeePrice && batch.stockCount > 0 ? <span><ReceiptText size={16} /> Modal tertahan di stok {formatRupiah(batch.stockModal)}</span> : null}
                   {canSeePrice && batch.soldCount > 0 ? <span><ReceiptText size={16} /> Selisih terjual {formatRupiah(batch.soldProfit)}</span> : null}
+                  {canSeePrice && (batch.titipJual || batch.sudahDibayar > 0) ? <span><ReceiptText size={16} /> Sudah dibayar {formatRupiah(batch.sudahDibayar)}{batch.titipJual ? ` dari modal terjual ${formatRupiah(batch.soldModal)}` : ""}</span> : null}
                 </div>
                 {batch.catatan ? <p className="bodyText">{batch.catatan}</p> : null}
 

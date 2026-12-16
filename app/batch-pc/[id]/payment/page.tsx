@@ -21,7 +21,7 @@ export default async function PcBatchPaymentPage({ params }: { params: { id: str
         <div>
           <p className="eyebrow">Rekap pembayaran supplier (Batch PC)</p>
           <h1>{summary.nomorBatch}</h1>
-          <p>{summary.supplier} / Masuk {summary.tanggalMasuk} / Tempo {summary.tanggalTempo}{summary.isPaid ? "" : ` (${pcDueText(summary.dueDays)})`} / {summary.statusPembayaran}</p>
+          <p>{summary.supplier} / Masuk {summary.tanggalMasuk} / {summary.titipJual ? "Titip jual (dibayar setelah terjual)" : `Tempo ${summary.tanggalTempo}${summary.isPaid ? "" : ` (${pcDueText(summary.dueDays)})`}`} / {summary.statusPembayaran}</p>
         </div>
         <PrintPaymentButton />
       </div>
@@ -32,9 +32,15 @@ export default async function PcBatchPaymentPage({ params }: { params: { id: str
           <strong>{formatRupiah(summary.totalModal)}</strong>
         </div>
         <div>
-          <span>Barang dibayar</span>
-          <strong>{summary.payableItems.length} barang</strong>
+          <span>{summary.titipJual ? "Modal barang terjual (ditagih)" : "Barang dibayar"}</span>
+          <strong>{summary.titipJual ? formatRupiah(summary.totalBillable) : `${summary.payableItems.length} barang`}</strong>
         </div>
+        {summary.titipJual ? (
+          <div>
+            <span>Belum terjual (belum ditagih)</span>
+            <strong>{formatRupiah(summary.totalPending)}</strong>
+          </div>
+        ) : null}
         <div>
           <span>Barang ditahan</span>
           <strong>{formatRupiah(summary.totalHeld)}</strong>
@@ -43,17 +49,21 @@ export default async function PcBatchPaymentPage({ params }: { params: { id: str
           <span>Stok / terjual</span>
           <strong>{summary.stockCount} / {summary.soldCount}</strong>
         </div>
+        <div>
+          <span>Sudah dibayar</span>
+          <strong>{formatRupiah(summary.sudahDibayar)}</strong>
+        </div>
         <div className="netTransfer">
-          <span>{summary.isPaid ? "Sudah dibayar (lunas)" : "Perlu ditransfer"}</span>
-          <strong>{formatRupiah(summary.netTransfer)}</strong>
+          <span>{summary.isPaid ? "Lunas, sisa tagihan" : summary.titipJual ? "Perlu disetor ke supplier" : "Perlu ditransfer"}</span>
+          <strong>{formatRupiah(summary.isPaid ? 0 : summary.sisa)}</strong>
         </div>
       </section>
 
       <section className="panel">
         <div className="panelHeader">
           <div>
-            <p className="eyebrow">Barang normal</p>
-            <h2>Dibayarkan ke supplier</h2>
+            <p className="eyebrow">{summary.titipJual ? "Barang terjual" : "Barang normal"}</p>
+            <h2>{summary.titipJual ? "Ditagih supplier (modal barang terjual)" : "Dibayarkan ke supplier"}</h2>
           </div>
         </div>
         <div className="paymentRows">
@@ -67,9 +77,32 @@ export default async function PcBatchPaymentPage({ params }: { params: { id: str
               <b>{formatRupiah(item.costPrice)}</b>
             </div>
           ))}
-          {summary.payableItems.length === 0 ? <div className="emptyState">Belum ada barang di batch ini.</div> : null}
+          {summary.payableItems.length === 0 ? <div className="emptyState">{summary.titipJual ? "Belum ada barang yang terjual." : "Belum ada barang di batch ini."}</div> : null}
         </div>
       </section>
+
+      {summary.titipJual && summary.pendingItems.length > 0 ? (
+        <section className="panel">
+          <div className="panelHeader">
+            <div>
+              <p className="eyebrow">Belum terjual</p>
+              <h2>Belum ditagih (titip jual)</h2>
+            </div>
+          </div>
+          <div className="paymentRows">
+            {summary.pendingItems.map((item) => (
+              <div className="paymentRow" key={item.id}>
+                <span>{item.kindLabel}</span>
+                <div>
+                  <strong>{item.name}</strong>
+                  <small>{[item.condition, item.spec, item.status].filter(Boolean).join(" / ")}</small>
+                </div>
+                <b>{formatRupiah(item.costPrice)}</b>
+              </div>
+            ))}
+          </div>
+        </section>
+      ) : null}
 
       <section className="panel">
         <div className="panelHeader">
@@ -102,7 +135,7 @@ export default async function PcBatchPaymentPage({ params }: { params: { id: str
 
       <section className="paymentNote">
         <strong>Catatan</strong>
-        <p>Nominal transfer dihitung dari modal semua barang di batch ini kecuali yang berstatus rusak/problem, hilang, atau retur distributor. Barang yang ditahan menunggu keputusan retur, potongan, atau perbaikan.</p>
+        <p>{summary.titipJual ? "Batch titip jual: yang ditagih hanya modal barang yang sudah terjual, dikurangi yang sudah disetor. Barang belum terjual tidak menjadi kewajiban sampai laku." : "Nominal transfer dihitung dari modal semua barang di batch ini kecuali yang berstatus rusak/problem, hilang, atau retur distributor, dikurangi yang sudah dibayar."} Barang yang ditahan menunggu keputusan retur, potongan, atau perbaikan.</p>
       </section>
     </section>
   );

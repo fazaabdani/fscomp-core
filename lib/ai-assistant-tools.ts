@@ -1,6 +1,6 @@
 import type { User } from "./auth";
 import { getFinancePageData } from "./finance-page-data";
-import { getPcBatchDueReminders, pcDueText } from "./pc-batch-data";
+import { getPcBatchDueReminders } from "./pc-batch-data";
 import { prisma } from "./prisma";
 import { displayUnitNumber } from "./unit-number";
 
@@ -187,7 +187,7 @@ async function getBatchStatus(args: { nomorBatch?: string }) {
         nomorBatch: batch.nomorBatch,
         supplier: batch.supplier,
         tanggalTempo: batch.tanggalTempo,
-        keterangan: pcDueText(batch.days),
+        keterangan: batch.text,
         statusPembayaran: batch.statusPembayaran,
         jumlahBarang: batch.itemCount
       }));

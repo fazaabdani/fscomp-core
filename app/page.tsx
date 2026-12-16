@@ -6,7 +6,7 @@ import { redirect } from "next/navigation";
 import { formatRupiah } from "@/lib/api";
 import { canViewPrice } from "@/lib/auth";
 import { getDashboardData } from "@/lib/db-data";
-import { getPcBatchDueReminders, pcDueText } from "@/lib/pc-batch-data";
+import { getPcBatchDueReminders } from "@/lib/pc-batch-data";
 import { getUnitsMissingPhotos } from "@/lib/photo-missing-data";
 import { getDueDailyQcUnits } from "@/lib/qc-due-data";
 import { getCurrentUser } from "@/lib/session";
@@ -73,7 +73,7 @@ export default async function DashboardPage() {
     "*FS Comp Core - Tagihan Batch PC Mendekati Tempo*",
     `Total: ${pcDue.count} batch (${pcDue.overdueCount} sudah lewat tempo)`,
     "",
-    ...pcDue.items.map((batch, index) => `${index + 1}. ${batch.nomorBatch} - ${batch.supplier}\n   Tempo ${batch.tanggalTempo}: ${pcDueText(batch.days)}\n   ${batch.itemCount} barang${canSeePrice ? `, modal ${formatRupiah(batch.payableModal)}` : ""}`),
+    ...pcDue.items.map((batch, index) => `${index + 1}. ${batch.nomorBatch} - ${batch.supplier}\n   Tempo ${batch.titipJual ? "Titip jual" : batch.tanggalTempo}: ${batch.text}\n   ${batch.itemCount} barang${canSeePrice ? `, sisa ${formatRupiah(batch.payableModal)}` : ""}`),
     "",
     "Mohon dicek dan dibayar, lalu ubah status batch jadi Lunas."
   ].join("\n");
@@ -153,15 +153,15 @@ export default async function DashboardPage() {
               <Link className="secondaryButton" href="/batch-pc">Batch PC</Link>
             </div>
           </div>
-          <p className="dashHint">Dihitung dari tanggal tempo: lewat tempo atau tempo dalam 7 hari, dan belum berstatus Lunas. Kalau sudah dibayar, ubah statusnya jadi Lunas lewat Edit Batch.</p>
+          <p className="dashHint">Batch biasa dihitung dari tanggal tempo (lewat tempo atau tempo dalam 7 hari). Batch titip jual muncul saat ada barang terjual yang belum disetor ke supplier. Kalau sudah dibayar, isi "Sudah dibayar" atau ubah status jadi Lunas lewat Edit Batch.</p>
           <FoldList items={pcDue.items}>{(batch) => (
             <Link href={currentUser?.role === "admin" ? `/batch-pc/${batch.id}/payment` : "/batch-pc"} className="unitListItem" key={batch.id}>
               <div>
                 <strong>{batch.nomorBatch} - {batch.supplier}</strong>
-                <small>Tempo {batch.tanggalTempo} / {pcDueText(batch.days)}</small>
-                <small>{batch.itemCount} barang{canSeePrice ? ` / modal ${formatRupiah(batch.payableModal)}` : ""}</small>
+                <small>{batch.titipJual ? batch.text : `Tempo ${batch.tanggalTempo} / ${batch.text}`}</small>
+                <small>{batch.itemCount} barang{canSeePrice ? ` / sisa ${formatRupiah(batch.payableModal)}` : ""}</small>
               </div>
-              <span className={`statusPill ${batch.level === "soon" ? "yellow" : "red"}`}>{batch.level === "overdue" ? "Lewat tempo" : batch.level === "today" ? "Hari ini" : "Segera"}</span>
+              <span className={`statusPill ${batch.level === "soon" || batch.level === "setor" ? "yellow" : "red"}`}>{batch.level === "overdue" ? "Lewat tempo" : batch.level === "today" ? "Hari ini" : batch.level === "setor" ? "Setor" : "Segera"}</span>
             </Link>
           )}</FoldList>
         </section>

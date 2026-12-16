@@ -50,6 +50,10 @@ export type PcBatchView = {
   tanggalMasuk: string;
   tanggalTempo: string;
   statusPembayaran: string;
+  titipJual: boolean;
+  sudahDibayar: number;
+  /** Modal barang yang sudah terjual (dasar tagihan untuk batch titip jual). */
+  soldModal: number;
   catatan: string;
   items: PcBatchItem[];
   totalModal: number;
@@ -70,6 +74,8 @@ function toView(batch: {
   tanggalMasuk: Date;
   tanggalTempo: Date;
   statusPembayaran: PaymentStatus;
+  titipJual: boolean;
+  sudahDibayar: number;
   catatan: string | null;
   items: { id: string; name: string; category: string; catalogKind: string | null; specification: string | null; brandModel: string | null; condition: string; costPrice: number; salePrice: number | null; status: Parameters<typeof inventoryStatusLabel>[0] }[];
 }): PcBatchView {
@@ -96,6 +102,9 @@ function toView(batch: {
     tanggalMasuk: batch.tanggalMasuk.toISOString().slice(0, 10),
     tanggalTempo: batch.tanggalTempo.toISOString().slice(0, 10),
     statusPembayaran: pcPaymentLabel[batch.statusPembayaran],
+    titipJual: batch.titipJual,
+    sudahDibayar: batch.sudahDibayar,
+    soldModal: sold.reduce((sum, item) => sum + item.costPrice, 0),
     catatan: batch.catatan ?? "",
     items,
     totalModal: items.reduce((sum, item) => sum + item.costPrice, 0),
@@ -135,6 +144,8 @@ export async function getPcBatchForEdit(id: string) {
       tanggalMasuk: batch.tanggalMasuk.toISOString().slice(0, 10),
       tanggalTempo: batch.tanggalTempo.toISOString().slice(0, 10),
       statusPembayaran: pcPaymentLabel[batch.statusPembayaran],
+      titipJual: batch.titipJual,
+      sudahDibayar: batch.sudahDibayar,
       catatan: batch.catatan ?? "",
       itemCount: batch._count.items
     };
@@ -171,19 +182,22 @@ function todayJakarta() {
 
 export const PC_DUE_SOON_DAYS = 7;
 
-export type PcDueLevel = "overdue" | "today" | "soon";
+export type PcDueLevel = "overdue" | "today" | "soon" | "setor";
 
 export type PcBatchDue = {
   id: string;
   nomorBatch: string;
   supplier: string;
   tanggalTempo: string;
-  /** Selisih hari ke tempo: negatif = sudah lewat. */
-  days: number;
+  /** Selisih hari ke tempo (negatif = sudah lewat); null untuk batch titip jual yang tidak punya tempo tanggal. */
+  days: number | null;
   level: PcDueLevel;
+  /** Kalimat siap tampil, mis. "Lewat tempo 5 hari" atau "2 barang terjual, belum disetor ke supplier". */
+  text: string;
+  titipJual: boolean;
   statusPembayaran: string;
   itemCount: number;
-  /** Modal barang yang ikut dibayar (tanpa yang rusak/hilang/retur). */
+  /** Sisa yang perlu dibayar: modal barang yang ikut dibayar dikurangi yang sudah dibayar. */
   payableModal: number;
 };
 
@@ -194,8 +208,9 @@ export function pcDueText(days: number) {
 }
 
 /**
- * Batch PC yang belum lunas dan sudah lewat tempo atau tempo dalam PC_DUE_SOON_DAYS hari.
- * Dihitung dari tanggal tempo, bukan dari status manual, jadi tidak bergantung pada ingat mengubah status.
+ * Batch PC yang perlu dibayar ke supplier dan belum Lunas:
+ * - batch biasa: sudah lewat tempo atau tempo dalam PC_DUE_SOON_DAYS hari (dihitung dari tanggal, bukan dari status manual);
+ * - batch titip jual: ada barang terjual yang belum disetor ke supplier (tanpa melihat tanggal).
  */
 export async function getPcBatchDueReminders(): Promise<{ count: number; overdueCount: number; items: PcBatchDue[] }> {
   try {
@@ -205,24 +220,33 @@ export async function getPcBatchDueReminders(): Promise<{ count: number; overdue
       include: { items: { select: { costPrice: true, status: true } } },
       orderBy: { tanggalTempo: "asc" }
     });
-    const items: PcBatchDue[] = rows
-      .map((row) => {
-        const due = Date.parse(row.tanggalTempo.toISOString().slice(0, 10));
-        const days = Math.round((due - today) / DAY_MS);
-        const payable = row.items.filter((item) => !HELD_STATUSES.has(item.status));
-        return {
-          id: row.id,
-          nomorBatch: row.nomorBatch,
-          supplier: row.supplier,
-          tanggalTempo: row.tanggalTempo.toISOString().slice(0, 10),
-          days,
-          level: (days < 0 ? "overdue" : days === 0 ? "today" : "soon") as PcDueLevel,
-          statusPembayaran: pcPaymentLabel[row.statusPembayaran],
-          itemCount: row.items.length,
-          payableModal: payable.reduce((sum, item) => sum + item.costPrice, 0)
-        };
-      })
-      .filter((item) => item.days <= PC_DUE_SOON_DAYS);
+    const items: PcBatchDue[] = [];
+    for (const row of rows) {
+      const tanggalTempo = row.tanggalTempo.toISOString().slice(0, 10);
+      if (row.titipJual) {
+        const sold = row.items.filter((item) => item.status === "SOLD");
+        const owed = sold.reduce((sum, item) => sum + item.costPrice, 0) - row.sudahDibayar;
+        if (owed <= 0) continue;
+        items.push({
+          id: row.id, nomorBatch: row.nomorBatch, supplier: row.supplier, tanggalTempo,
+          days: null, level: "setor", titipJual: true,
+          text: `Titip jual: ${sold.length} barang terjual, belum disetor ke supplier`,
+          statusPembayaran: pcPaymentLabel[row.statusPembayaran], itemCount: row.items.length, payableModal: owed
+        });
+        continue;
+      }
+      const days = Math.round((Date.parse(tanggalTempo) - today) / DAY_MS);
+      if (days > PC_DUE_SOON_DAYS) continue;
+      const payableTotal = row.items.filter((item) => !HELD_STATUSES.has(item.status)).reduce((sum, item) => sum + item.costPrice, 0);
+      const remaining = Math.max(0, payableTotal - row.sudahDibayar);
+      if (payableTotal > 0 && remaining === 0) continue; // sudah dibayar penuh, tinggal status belum diubah
+      items.push({
+        id: row.id, nomorBatch: row.nomorBatch, supplier: row.supplier, tanggalTempo,
+        days, level: days < 0 ? "overdue" : days === 0 ? "today" : "soon", titipJual: false,
+        text: pcDueText(days),
+        statusPembayaran: pcPaymentLabel[row.statusPembayaran], itemCount: row.items.length, payableModal: remaining
+      });
+    }
     return { count: items.length, overdueCount: items.filter((item) => item.level === "overdue").length, items };
   } catch {
     return { count: 0, overdueCount: 0, items: [] };
@@ -247,10 +271,14 @@ export async function getPcBatchPaymentSummary(batchId: string) {
       status: inventoryStatusLabel(item.status),
       note: (item.notes ?? "").replace(/\s+/g, " ").trim()
     });
-    const payable = batch.items.filter((item) => !HELD_STATUSES.has(item.status));
     const held = batch.items.filter((item) => HELD_STATUSES.has(item.status));
-    const totalModal = batch.items.reduce((sum, item) => sum + item.costPrice, 0);
-    const netTransfer = payable.reduce((sum, item) => sum + item.costPrice, 0);
+    // Batch biasa: semua barang yang tidak bermasalah ikut dibayar. Titip jual: hanya yang sudah terjual yang ditagih,
+    // sisanya (belum terjual) belum menjadi kewajiban.
+    const billable = batch.items.filter((item) => !HELD_STATUSES.has(item.status) && (!batch.titipJual || item.status === "SOLD"));
+    const pending = batch.titipJual ? batch.items.filter((item) => !HELD_STATUSES.has(item.status) && item.status !== "SOLD") : [];
+    const sum = (list: typeof batch.items) => list.reduce((total, item) => total + item.costPrice, 0);
+    const totalModal = sum(batch.items);
+    const totalBillable = sum(billable);
     const days = Math.round((Date.parse(batch.tanggalTempo.toISOString().slice(0, 10)) - Date.parse(todayJakarta())) / DAY_MS);
 
     return {
@@ -261,14 +289,19 @@ export async function getPcBatchPaymentSummary(batchId: string) {
       tanggalTempo: batch.tanggalTempo.toISOString().slice(0, 10),
       statusPembayaran: pcPaymentLabel[batch.statusPembayaran],
       isPaid: batch.statusPembayaran === "LUNAS",
+      titipJual: batch.titipJual,
       dueDays: days,
       catatan: batch.catatan ?? "",
       totalModal,
-      netTransfer,
-      totalHeld: totalModal - netTransfer,
+      totalBillable,
+      sudahDibayar: batch.sudahDibayar,
+      sisa: Math.max(0, totalBillable - batch.sudahDibayar),
+      totalPending: sum(pending),
+      totalHeld: sum(held),
       stockCount: batch.items.filter((item) => item.status === "STOCK").length,
       soldCount: batch.items.filter((item) => item.status === "SOLD").length,
-      payableItems: payable.map(toRow),
+      payableItems: billable.map(toRow),
+      pendingItems: pending.map(toRow),
       heldItems: held.map(toRow)
     };
   } catch {

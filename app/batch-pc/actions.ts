@@ -11,11 +11,17 @@ import { requireRole } from "@/lib/session";
 const pcBatchSchema = z.object({
   supplier: requiredText(160),
   tanggalMasuk: dateInput,
-  tanggalTempo: dateInput
+  // Boleh kosong hanya untuk batch titip jual (tidak punya tempo tanggal).
+  tanggalTempo: dateInput.or(z.literal(""))
 });
 
 function text(formData: FormData, key: string) {
   return String(formData.get(key) ?? "").trim();
+}
+
+function rupiah(formData: FormData, key: string) {
+  const value = Math.round(Number(text(formData, key).replace(/[^0-9]/g, "")));
+  return Number.isFinite(value) ? Math.min(Math.max(value, 0), 1_000_000_000) : 0;
 }
 
 /** Nomor batch kosong diisi otomatis dengan pola SUPPLIER-TAHUN-BULAN-TANGGAL (sama seperti batch laptop), ditambah huruf bila sudah dipakai. */
@@ -37,7 +43,10 @@ export async function createPcBatchAction(formData: FormData) {
 
   const supplier = text(formData, "supplier");
   const tanggalMasuk = text(formData, "tanggalMasuk");
-  const tanggalTempo = text(formData, "tanggalTempo");
+  const titipJual = formData.get("titipJual") === "on";
+  // Titip jual tidak punya tempo tanggal: diisi sama dengan tanggal masuk sebagai penanda.
+  const tanggalTempo = text(formData, "tanggalTempo") || (titipJual ? tanggalMasuk : "");
+  if (!tanggalTempo) redirect("/batch-pc/new?error=tempo-wajib");
   if (tanggalTempo < tanggalMasuk) redirect("/batch-pc/new?error=tempo-sebelum-masuk");
 
   const nomorBatch = await resolveNomorBatch(text(formData, "nomorBatch"), supplier, tanggalMasuk);
@@ -50,6 +59,7 @@ export async function createPcBatchAction(formData: FormData) {
       tanggalMasuk: new Date(tanggalMasuk),
       tanggalTempo: new Date(tanggalTempo),
       statusPembayaran: pcPaymentFromLabel[text(formData, "statusPembayaran")] ?? "BELUM_JATUH_TEMPO",
+      titipJual,
       catatan: text(formData, "catatan") || null
     }
   });
@@ -66,7 +76,9 @@ export async function updatePcBatchAction(batchId: string, formData: FormData) {
 
   const supplier = text(formData, "supplier");
   const tanggalMasuk = text(formData, "tanggalMasuk");
-  const tanggalTempo = text(formData, "tanggalTempo");
+  const titipJual = formData.get("titipJual") === "on";
+  const tanggalTempo = text(formData, "tanggalTempo") || (titipJual ? tanggalMasuk : "");
+  if (!tanggalTempo) redirect(`/batch-pc/${batchId}/edit?error=tempo-wajib`);
   if (tanggalTempo < tanggalMasuk) redirect(`/batch-pc/${batchId}/edit?error=tempo-sebelum-masuk`);
 
   const nomorBatch = await resolveNomorBatch(text(formData, "nomorBatch"), supplier, tanggalMasuk, batchId);
@@ -81,6 +93,8 @@ export async function updatePcBatchAction(batchId: string, formData: FormData) {
         tanggalMasuk: new Date(tanggalMasuk),
         tanggalTempo: new Date(tanggalTempo),
         statusPembayaran: pcPaymentFromLabel[text(formData, "statusPembayaran")] ?? "BELUM_JATUH_TEMPO",
+        titipJual,
+        sudahDibayar: rupiah(formData, "sudahDibayar"),
         catatan: text(formData, "catatan") || null
       }
     });

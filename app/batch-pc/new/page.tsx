@@ -7,6 +7,7 @@ import { createPcBatchAction } from "../actions";
 const ERRORS: Record<string, string> = {
   "invalid-input": "Data batch belum valid. Periksa supplier dan tanggal.",
   "tempo-sebelum-masuk": "Tanggal tempo tidak boleh sebelum tanggal masuk.",
+  "tempo-wajib": "Tanggal tempo wajib diisi, kecuali batch ini titip jual.",
   duplicate: "Nomor batch itu sudah dipakai. Ganti nomornya atau kosongkan agar dibuat otomatis."
 };
 
@@ -33,9 +34,13 @@ export default async function NewPcBatchPage({ searchParams }: { searchParams?: 
         </label>
         <label>Supplier<input name="supplier" list="supplierOptions" placeholder="Nama supplier PC" required /></label>
         <datalist id="supplierOptions">{supplierOptions.map((name) => <option key={name} value={name} />)}</datalist>
+        <label className="checkTile">
+          <input name="titipJual" type="checkbox" />
+          <span>Titip jual (supplier dibayar setelah barang terjual, tanpa tanggal tempo)</span>
+        </label>
         <div className="numberGrid">
           <label>Tanggal Masuk<input name="tanggalMasuk" type="date" defaultValue={today} required /></label>
-          <label>Tanggal Tempo<input name="tanggalTempo" type="date" defaultValue={today} required /></label>
+          <label>Tanggal Tempo (kosongkan bila titip jual)<input name="tanggalTempo" type="date" defaultValue={today} /></label>
         </div>
         <label>Status Pembayaran
           <select name="statusPembayaran" defaultValue="Belum jatuh tempo">

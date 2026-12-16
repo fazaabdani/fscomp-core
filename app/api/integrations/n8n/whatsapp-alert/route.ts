@@ -1,6 +1,6 @@
 import { NextResponse } from "next/server";
 import { forbidden, hasIntegrationAccess } from "@/lib/api-auth";
-import { getPcBatchDueReminders, pcDueText } from "@/lib/pc-batch-data";
+import { getPcBatchDueReminders } from "@/lib/pc-batch-data";
 import { prisma } from "@/lib/prisma";
 
 const paymentStatusLabel: Record<string, string> = {
@@ -73,7 +73,7 @@ export async function GET(request: Request) {
     nomorBatch: batch.nomorBatch,
     supplier: batch.supplier,
     tanggalTempo: batch.tanggalTempo,
-    keterangan: pcDueText(batch.days),
+    keterangan: batch.text,
     statusPembayaran: batch.statusPembayaran
   }));
 
