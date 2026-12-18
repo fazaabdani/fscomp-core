@@ -225,7 +225,7 @@ export function profileSummaryLine(profile: WaCustomerProfile): string {
  */
 export function describeProfileForAi(
   profile: WaCustomerProfile,
-  extras: { returningCustomer?: { purchases: number } | null } = {}
+  extras: { returningCustomer?: { purchases: number } | null; mood?: WaMood } = {}
 ): string {
   const known: string[] = [];
   const budget = budgetText(profile);
@@ -250,6 +250,8 @@ export function describeProfileForAi(
       ? `BELUM DIKETAHUI: ${missing.join(", ")}. Tanyakan SATU saja yang paling perlu, jangan semuanya sekaligus.`
       : "Kebutuhan inti sudah lengkap: langsung tawarkan pilihan, jangan menanya ulang."
   ];
+  const guidance = extras.mood ? moodGuidance(extras.mood) : null;
+  if (guidance) lines.push(guidance);
   return lines.join("\n");
 }
 
@@ -322,6 +324,153 @@ export function detectLeadSource(
     }
     const marker = serialized.match(payloadAdMarkers);
     if (marker) return { source: "IKLAN_META", evidence: `muatan ${marker[0].slice(0, 40)}` };
+  }
+  return null;
+}
+
+// ---------- pemahaman pesan (hasil AI kecil, divalidasi ketat) ----------
+
+export const waUsageValues: string[] = usagePatterns.map(([name]) => name);
+export const waBrandValues: string[] = brandPatterns.map(([name]) => name);
+export const waObjectionValues: string[] = objectionPatterns.map(([name]) => name);
+export const waTopicValues = ["BELI", "SERVIS", "RAKIT", "BELUM_JELAS"] as const;
+export const waMoodValues = ["NETRAL", "SENANG", "RAGU", "KESAL", "BURU"] as const;
+export const waHumanReasonValues = ["KESAL", "KOMPLAIN", "NEGO", "BAYAR", "MINTA_ADMIN", "DI_LUAR_KEMAMPUAN"] as const;
+
+export type WaMood = (typeof waMoodValues)[number];
+export type WaHumanReason = (typeof waHumanReasonValues)[number];
+export type WaUnderstoodTopic = (typeof waTopicValues)[number];
+
+export type WaUnderstanding = {
+  topic: WaUnderstoodTopic;
+  intent: string;
+  mood: WaMood;
+  humanReason: WaHumanReason | null;
+  signals: WaProfileSignals;
+};
+
+/**
+ * Intent hasil kata kunci yang "lemah": boleh diganti penilaian AI. Intent berisiko (komplain,
+ * refund, klaim garansi, bayar, nego, minta admin) TIDAK pernah diturunkan oleh AI.
+ */
+export const weakRuleIntents = ["UNKNOWN", "GREETING", "CATALOG", "STOCK_SIMPLE", "ADDRESS", "HOURS"];
+
+const humanReasonToIntent: Record<WaHumanReason, string> = {
+  KESAL: "COMPLAINT",
+  KOMPLAIN: "COMPLAINT",
+  NEGO: "NEGOTIATION",
+  BAYAR: "PAYMENT",
+  MINTA_ADMIN: "ADMIN_REQUEST",
+  DI_LUAR_KEMAMPUAN: "ADMIN_REQUEST"
+};
+
+function pickEnum<T extends string>(value: unknown, allowed: readonly T[]): T | null {
+  return typeof value === "string" && (allowed as readonly string[]).includes(value) ? (value as T) : null;
+}
+
+function pickList(value: unknown, allowed: string[]): string[] {
+  if (!Array.isArray(value)) return [];
+  const out: string[] = [];
+  for (const item of value) if (typeof item === "string" && allowed.includes(item) && !out.includes(item)) out.push(item);
+  return out.slice(0, MAX_LIST);
+}
+
+/**
+ * Validasi keluaran AI. Semua nilai harus dari daftar tetap atau angka masuk akal; apa pun yang
+ * aneh dibuang (bukan dipercaya). null = keluaran tidak bisa dipakai sama sekali.
+ */
+export function sanitizeUnderstanding(raw: unknown, allowedIntents: readonly string[]): WaUnderstanding | null {
+  if (!raw || typeof raw !== "object" || Array.isArray(raw)) return null;
+  const r = raw as Record<string, unknown>;
+
+  const topic = pickEnum(r.topic, waTopicValues);
+  const intent = typeof r.intent === "string" && allowedIntents.includes(r.intent) ? r.intent : null;
+  const mood = pickEnum(r.mood, waMoodValues);
+  if (!topic || !intent || !mood) return null;
+
+  const reasonRaw = typeof r.needs_human_reason === "string" ? r.needs_human_reason : "TIDAK";
+  const humanReason = pickEnum(reasonRaw, waHumanReasonValues);
+
+  const signals: WaProfileSignals = {};
+  const juta = (v: unknown) => (typeof v === "number" && Number.isFinite(v) ? v * 1_000_000 : undefined);
+  const min = juta(r.budget_min_juta);
+  const max = juta(r.budget_max_juta);
+  if (min !== undefined && plausibleBudget(min)) signals.budgetMin = min;
+  if (max !== undefined && plausibleBudget(max)) signals.budgetMax = max;
+  if (signals.budgetMin !== undefined && signals.budgetMax !== undefined && signals.budgetMin > signals.budgetMax) {
+    delete signals.budgetMin;
+  }
+  const usage = pickList(r.usage, waUsageValues);
+  if (usage.length > 0) signals.usage = usage;
+  const brands = pickList(r.brands, waBrandValues);
+  if (brands.length > 0) signals.brands = brands;
+  if (typeof r.screen_inch === "number" && r.screen_inch >= 11 && r.screen_inch <= 17.5) signals.screen = String(r.screen_inch);
+  if (r.touchscreen === true) signals.touchscreen = true;
+  const objections = pickList(r.objections, waObjectionValues);
+  if (objections.length > 0) signals.objections = objections;
+
+  return { topic, intent, mood, humanReason, signals };
+}
+
+/**
+ * Gabungkan hasil kata kunci (cepat, pasti) dengan pemahaman AI. Aturan keselamatan:
+ *  - AI boleh MENAIKKAN ke admin (marah, nego, bayar, di luar kemampuan), tidak pernah menurunkan.
+ *  - AI boleh mengganti intent hanya bila hasil kata kunci lemah (UNKNOWN, sapaan, katalog, ...).
+ *  - Angka budget dari kata kunci menang atas tebakan AI.
+ */
+export function combineUnderstanding(input: {
+  ruleIntent: string;
+  ruleSignals: WaProfileSignals;
+  ai: WaUnderstanding | null;
+}): { intent: string; signals: WaProfileSignals; mood: WaMood; aiTopic: WaUnderstoodTopic | null; escalated: boolean } {
+  const { ruleIntent, ruleSignals, ai } = input;
+  if (!ai) return { intent: ruleIntent, signals: ruleSignals, mood: "NETRAL", aiTopic: null, escalated: false };
+
+  let intent = ruleIntent;
+  let escalated = false;
+  if (weakRuleIntents.includes(ruleIntent)) {
+    if (ai.humanReason) {
+      intent = humanReasonToIntent[ai.humanReason];
+      escalated = true;
+    } else {
+      intent = ai.intent;
+    }
+  }
+
+  const signals: WaProfileSignals = { ...ruleSignals };
+  const hasRuleBudget = ruleSignals.budgetMin !== undefined || ruleSignals.budgetMax !== undefined;
+  if (!hasRuleBudget) {
+    if (ai.signals.budgetMin !== undefined) signals.budgetMin = ai.signals.budgetMin;
+    if (ai.signals.budgetMax !== undefined) signals.budgetMax = ai.signals.budgetMax;
+  }
+  const union = (a?: string[], b?: string[]) => {
+    const merged = pushUnique(a, b ?? []);
+    return merged.length > 0 ? merged : undefined;
+  };
+  const usage = union(ruleSignals.usage, ai.signals.usage);
+  if (usage) signals.usage = usage;
+  const brands = union(ruleSignals.brands, ai.signals.brands);
+  if (brands) signals.brands = brands;
+  const objections = union(ruleSignals.objections, ai.signals.objections);
+  if (objections) signals.objections = objections;
+  if (!signals.screen && ai.signals.screen) signals.screen = ai.signals.screen;
+  if (!signals.touchscreen && ai.signals.touchscreen) signals.touchscreen = true;
+
+  return {
+    intent,
+    signals,
+    mood: ai.mood,
+    aiTopic: ai.topic === "BELUM_JELAS" ? null : ai.topic,
+    escalated
+  };
+}
+
+export function moodGuidance(mood: WaMood): string | null {
+  if (mood === "RAGU") {
+    return "Suasana pelanggan: ragu. Yakinkan dengan fakta (kondisi unit, garansi, boleh dicek langsung di toko), jangan mendesak.";
+  }
+  if (mood === "BURU") {
+    return "Suasana pelanggan: terburu-buru. Jawab singkat dan langsung ke pilihan, tanpa basa-basi panjang.";
   }
   return null;
 }

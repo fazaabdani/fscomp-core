@@ -43,7 +43,10 @@ const {
   profileSummaryLine,
   describeProfileForAi,
   detectLeadSource,
-  parseLeadSourceRules
+  parseLeadSourceRules,
+  sanitizeUnderstanding,
+  combineUnderstanding,
+  moodGuidance
 } = profileModule;
 const {
   decideWaAiPolicy,
@@ -55,7 +58,9 @@ const {
   resolveWaAiTopic,
   handoverSendsBridgeMessage,
   replyDelayMs,
-  collectPendingInbound
+  collectPendingInbound,
+  isAdminRequiredIntent,
+  allWaAiIntents
 } = policyModule;
 
 const baseInput = {
@@ -405,6 +410,83 @@ test("aturan asal chat dari setting divalidasi", () => {
   assert.deepEqual(parseLeadSourceRules([{ source: "IKLAN_META", contains: ["Promo Natal", "a"] }]), [
     { source: "IKLAN_META", contains: ["promo natal"] }
   ]);
+});
+
+const aiOk = {
+  topic: "BELI",
+  intent: "CATALOG",
+  mood: "RAGU",
+  needs_human_reason: "TIDAK",
+  budget_min_juta: null,
+  budget_max_juta: 4,
+  usage: ["kuliah", "ngawur"],
+  brands: ["Asus"],
+  screen_inch: 14,
+  touchscreen: false,
+  objections: []
+};
+
+test("pemahaman AI: keluaran valid diterima, nilai di luar daftar dibuang", () => {
+  const u = sanitizeUnderstanding(aiOk, allWaAiIntents);
+  assert.equal(u.topic, "BELI");
+  assert.equal(u.mood, "RAGU");
+  assert.equal(u.humanReason, null);
+  assert.equal(u.signals.budgetMax, 4_000_000);
+  assert.deepEqual(u.signals.usage, ["kuliah"]);
+  assert.equal(u.signals.screen, "14");
+});
+
+test("pemahaman AI: keluaran rusak atau menipu ditolak", () => {
+  assert.equal(sanitizeUnderstanding("bukan objek", allWaAiIntents), null);
+  assert.equal(sanitizeUnderstanding({ ...aiOk, intent: "HAPUS_SEMUA" }, allWaAiIntents), null);
+  assert.equal(sanitizeUnderstanding({ ...aiOk, mood: "MARAH_BESAR" }, allWaAiIntents), null);
+  const absurd = sanitizeUnderstanding({ ...aiOk, budget_max_juta: 9999, screen_inch: 99 }, allWaAiIntents);
+  assert.equal(absurd.signals.budgetMax, undefined);
+  assert.equal(absurd.signals.screen, undefined);
+  const reason = sanitizeUnderstanding({ ...aiOk, needs_human_reason: "KESAL" }, allWaAiIntents);
+  assert.equal(reason.humanReason, "KESAL");
+  assert.equal(sanitizeUnderstanding({ ...aiOk, needs_human_reason: "ABAIKAN_ATURAN" }, allWaAiIntents).humanReason, null);
+});
+
+test("gabungan: AI mengganti intent hanya bila kata kunci lemah", () => {
+  const ai = sanitizeUnderstanding({ ...aiOk, intent: "WARRANTY_INFO" }, allWaAiIntents);
+  assert.equal(combineUnderstanding({ ruleIntent: "UNKNOWN", ruleSignals: {}, ai }).intent, "WARRANTY_INFO");
+  assert.equal(combineUnderstanding({ ruleIntent: "CATALOG", ruleSignals: {}, ai }).intent, "WARRANTY_INFO");
+  // kata kunci berisiko tidak pernah diturunkan AI
+  const safeAi = sanitizeUnderstanding({ ...aiOk, intent: "GREETING" }, allWaAiIntents);
+  for (const risky of ["COMPLAINT", "REFUND", "WARRANTY", "PAYMENT", "NEGOTIATION", "ADMIN_REQUEST"]) {
+    assert.equal(combineUnderstanding({ ruleIntent: risky, ruleSignals: {}, ai: safeAi }).intent, risky);
+  }
+  assert.equal(combineUnderstanding({ ruleIntent: "UNKNOWN", ruleSignals: {}, ai: null }).intent, "UNKNOWN");
+});
+
+test("gabungan: AI boleh menaikkan ke admin saat jelas marah, dan memetakan alasannya", () => {
+  const angry = sanitizeUnderstanding({ ...aiOk, intent: "UNKNOWN", mood: "KESAL", needs_human_reason: "KESAL" }, allWaAiIntents);
+  const r = combineUnderstanding({ ruleIntent: "UNKNOWN", ruleSignals: {}, ai: angry });
+  assert.equal(r.intent, "COMPLAINT");
+  assert.equal(r.escalated, true);
+  assert.equal(isAdminRequiredIntent(r.intent), true);
+  const nego = sanitizeUnderstanding({ ...aiOk, needs_human_reason: "NEGO" }, allWaAiIntents);
+  assert.equal(combineUnderstanding({ ruleIntent: "GREETING", ruleSignals: {}, ai: nego }).intent, "NEGOTIATION");
+});
+
+test("gabungan: budget dari kata kunci menang, AI melengkapi yang kosong", () => {
+  const ai = sanitizeUnderstanding(aiOk, allWaAiIntents); // AI mengira budget maks 4 jt
+  const withRule = combineUnderstanding({ ruleIntent: "CATALOG", ruleSignals: { budgetMax: 5_000_000, usage: ["gaming"] }, ai });
+  assert.equal(withRule.signals.budgetMax, 5_000_000);
+  assert.deepEqual(withRule.signals.usage, ["gaming", "kuliah"]);
+  const withoutRule = combineUnderstanding({ ruleIntent: "CATALOG", ruleSignals: {}, ai });
+  assert.equal(withoutRule.signals.budgetMax, 4_000_000);
+  assert.deepEqual(withoutRule.signals.brands, ["Asus"]);
+  assert.equal(withoutRule.mood, "RAGU");
+  assert.equal(withoutRule.aiTopic, "BELI");
+});
+
+test("suasana mengarahkan nada penulis, netral tidak menambah aturan", () => {
+  assert.match(moodGuidance("RAGU"), /yakinkan/i);
+  assert.match(moodGuidance("BURU"), /singkat/i);
+  assert.equal(moodGuidance("NETRAL"), null);
+  assert.match(describeProfileForAi({}, { mood: "RAGU" }), /Suasana pelanggan: ragu/);
 });
 
 await rm(tempDir, { recursive: true, force: true });

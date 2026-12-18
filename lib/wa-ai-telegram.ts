@@ -9,6 +9,8 @@ export type WaAiTelegramNotification = {
   intent: WaAiIntent | string;
   /** BELI / SERVIS / RAKIT / BELUM_JELAS: supaya admin langsung tahu ini jual-beli atau servis. */
   topic?: string;
+  /** Suasana hati pelanggan hasil pembacaan AI (NETRAL tidak ditampilkan). */
+  mood?: string;
   /** Ringkasan kebutuhan dari profil pelanggan, mis. "budget maksimal Rp4 jt · kuliah". */
   needs?: string;
   /** Asal chat, sudah berupa label ("Iklan Meta"). */
@@ -59,6 +61,7 @@ export function formatWaAiTelegramMessage(input: WaAiTelegramNotification) {
     ...(input.returningPurchases ? [`Pelanggan  : lama (${input.returningPurchases}x beli)`] : []),
     ...(input.leadSource ? [`Sumber    : ${input.leadSource}`] : []),
     ...(input.needs ? [`Kebutuhan : ${input.needs}`] : []),
+    ...(input.mood && input.mood !== "NETRAL" ? [`Suasana   : ${input.mood.toLowerCase()}`] : []),
     `Lead      : ${input.leadScore}`,
     `Risk      : ${input.riskLevel}`,
     `Intent    : ${input.intent}`,

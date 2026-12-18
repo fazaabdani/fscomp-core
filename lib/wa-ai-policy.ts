@@ -406,3 +406,28 @@ export function collectPendingInbound(newestFirst: Array<{ direction: string; bo
   }
   return pending.reverse();
 }
+
+/** Intent yang selalu diserahkan ke admin (bayar, nego, komplain, klaim garansi, refund, minta admin). */
+export function isAdminRequiredIntent(intent: WaAiIntent): boolean {
+  return adminRequiredIntents.has(intent);
+}
+
+export const allWaAiIntents: WaAiIntent[] = [
+  "GREETING",
+  "CATALOG",
+  "ADDRESS",
+  "HOURS",
+  "GENERAL_SERVICE",
+  "TROUBLESHOOTING",
+  "STOCK_SIMPLE",
+  "HOT_LEAD",
+  "PAYMENT",
+  "PAYMENT_INFO",
+  "NEGOTIATION",
+  "COMPLAINT",
+  "WARRANTY",
+  "WARRANTY_INFO",
+  "REFUND",
+  "ADMIN_REQUEST",
+  "UNKNOWN"
+];

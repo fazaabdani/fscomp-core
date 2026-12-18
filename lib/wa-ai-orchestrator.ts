@@ -13,17 +13,21 @@ import {
   collectPendingInbound,
   decideWaAiPolicy,
   defaultReplyDebounceSeconds,
+  detectWaAiTopic,
   detectWaGreetingCorrection,
   handoverSendsBridgeMessage,
+  isAdminRequiredIntent,
   isStoreOpenNow,
   maxReplyDebounceSeconds,
   replyDelayMs,
-  resolveWaAiTopic,
+  type WaAiIntent,
   type WaAiTopic
 } from "./wa-ai-policy";
+import { understandWaMessage } from "./wa-ai-understand";
 import { sendFonnteMessage } from "./fonnte-client";
 import {
   addOfferedUnits,
+  combineUnderstanding,
   describeProfileForAi,
   detectLeadSource,
   extractProfileSignals,
@@ -32,7 +36,9 @@ import {
   parseProfile,
   profileSummaryLine,
   waLeadSourceLabels,
-  type WaCustomerProfile
+  type WaCustomerProfile,
+  type WaMood,
+  type WaUnderstanding
 } from "./wa-ai-profile";
 import {
   waAiAdminRequiredMessage,
@@ -337,6 +343,49 @@ export async function receiveWaIncomingMessage(
 type ReplyHints = { intent?: string | null; leadScore?: WaLeadScore; riskLevel?: WaRiskLevel };
 
 /**
+ * Langkah PAHAM (AI kecil) dijalankan SEBELUM transaksi database karena memanggil jaringan.
+ * Dilewati bila hasilnya tidak akan dipakai: AI mati, jalur n8n yang sudah memberi intent,
+ * pelanggan tidak AUTO_SAFE, sudah di tangan admin, atau kata kunci sudah memastikan perlu admin.
+ */
+async function prepareUnderstanding(
+  conversationId: string,
+  hints?: ReplyHints
+): Promise<{ understanding: WaUnderstanding; pendingCount: number } | null> {
+  if (hints?.intent) return null;
+  const setting = await prisma.waAiSetting.findUnique({ where: { key: "understand_enabled" } });
+  if (setting?.value === false) return null;
+
+  const row = await prisma.waConversation.findUnique({
+    where: { id: conversationId },
+    select: {
+      status: true,
+      aiTakeoverAllowed: true,
+      lastAdminResponseAt: true,
+      customer: { select: { customerAiPolicy: true } }
+    }
+  });
+  if (!row || row.customer.customerAiPolicy !== "AUTO_SAFE" || row.status === "WAITING_ADMIN") return null;
+  if (row.lastAdminResponseAt && !row.aiTakeoverAllowed) return null;
+
+  const recent = await prisma.waMessage.findMany({
+    where: { conversationId },
+    orderBy: { createdAt: "desc" },
+    take: 30,
+    select: { direction: true, body: true }
+  });
+  const pending = collectPendingInbound(recent);
+  if (pending.length === 0) return null;
+  const merged = pending.join("\n");
+  if (isAdminRequiredIntent(normalizeWaIntent(null, merged))) return null;
+
+  const understanding = await understandWaMessage({
+    transcript: recent.slice(pending.length).reverse(),
+    pendingText: merged
+  });
+  return understanding ? { understanding, pendingCount: pending.length } : null;
+}
+
+/**
  * TAHAP 2 dari 2: membalas. Mengklaim percakapan yang sudah jatuh tempo (hanya satu proses yang
  * menang), menggabung semua gelembung yang belum dijawab jadi satu pertanyaan, menjalankan
  * keputusan kebijakan, menyusun balasan, lalu mengirim lewat Fonnte (deliver "fonnte") atau
@@ -366,6 +415,7 @@ export async function processWaConversationReply(
 
     const now = new Date();
     const hints = options.hints;
+    const understood = await prepareUnderstanding(conversationId, hints);
 
     const result = await prisma.$transaction(async (tx) => {
       const row = await tx.waConversation.findUnique({ where: { id: conversationId }, include: { customer: true } });
@@ -383,16 +433,21 @@ export async function processWaConversationReply(
       if (pending.length === 0) return null;
       const mergedMessage = pending.join("\n");
 
-      const intent = normalizeWaIntent(hints?.intent, mergedMessage);
+      // Kata kunci (cepat, pasti) digabung dengan pemahaman AI kecil. Pemahaman dibuang bila
+      // gelembung berubah sejak AI membacanya.
+      const ai = understood && understood.pendingCount === pending.length ? understood.understanding : null;
+      const ruleIntent = normalizeWaIntent(hints?.intent, mergedMessage);
+      const combined = combineUnderstanding({ ruleIntent, ruleSignals: extractProfileSignals(mergedMessage), ai });
+      const intent = combined.intent as WaAiIntent;
       const leadScore = inferLeadScore(intent, hints?.leadScore);
       const riskLevel = inferRiskLevel(intent, hints?.riskLevel);
 
       const previousTopic = await readPreviousTopic(tx, conversationId, now);
-      const topic = resolveWaAiTopic(mergedMessage, previousTopic);
+      const topic: WaAiTopic = detectWaAiTopic(mergedMessage) ?? combined.aiTopic ?? previousTopic ?? "BELUM_JELAS";
 
       // Profil kebutuhan: belajar dari gelembung ini, simpan hanya bila ada yang berubah.
       const previousProfile = parseProfile(customer.profile);
-      const profile = mergeProfile(previousProfile, extractProfileSignals(mergedMessage), now);
+      const profile = mergeProfile(previousProfile, combined.signals, now);
       const profileChanged = profile.updatedAt !== previousProfile.updatedAt;
       const past = await lookupPastPurchases(tx, conversation.phone);
       const pastChanged =
@@ -442,7 +497,10 @@ export async function processWaConversationReply(
             topic,
             leadScore,
             riskLevel,
-            bubbles: pending.length
+            bubbles: pending.length,
+            understood: Boolean(ai),
+            mood: combined.mood,
+            escalatedByAi: combined.escalated
           }
         }
       });
@@ -460,6 +518,7 @@ export async function processWaConversationReply(
             riskLevel,
             intent,
             topic,
+            mood: combined.mood,
             needs: profileSummaryLine(profile),
             leadSource: customer.leadSource ? (waLeadSourceLabels[customer.leadSource] ?? customer.leadSource) : undefined,
             returningPurchases: past?.purchases,
@@ -490,6 +549,7 @@ export async function processWaConversationReply(
         previousTopic,
         profile,
         past,
+        mood: combined.mood as WaMood,
         intent,
         leadScore,
         riskLevel,
@@ -515,7 +575,8 @@ export async function processWaConversationReply(
       previousTopic: result.previousTopic,
       storeOpen: isStoreOpenNow(now),
       profileText: describeProfileForAi(result.profile, {
-        returningCustomer: result.past ? { purchases: result.past.purchases } : null
+        returningCustomer: result.past ? { purchases: result.past.purchases } : null,
+        mood: result.mood
       }),
       offeredUnitIds: result.profile.offeredUnitIds
     });

@@ -380,3 +380,26 @@ Dasar: bagian H/I/J [ANALISIS_BOT_WA_2026-12-12.md](ANALISIS_BOT_WA_2026-12-12.m
 **Pengujian:** `npm run test:wa-ai` (37 tes) + 12 skenario integrasi di Postgres sementara (termasuk profil sampai ke prompt, unit yang sudah ditawarkan ditandai, nomor tidak bocor ke prompt, asal chat tidak ditimpa, pelanggan lama dari nota, jawaban basi dibuang saat pelanggan menulis lagi). OpenAI dan Fonnte ditiru; stok katalog di tes adalah data palsu.
 
 **Catatan:** nomor WA toko 0816660056 = `62816660056`, sama dengan tautan WhatsApp di katalog (lengkap). Pengaturan `WA_CHANNEL_STORE_NUMBER` / `WA_CHANNEL_STORE_DEVICE` di Coolify belum dipasang.
+
+## Tahap 18: Urutan 3 — Langkah PAHAM (19 Des 2026)
+
+Dasar: bagian H/I [ANALISIS_BOT_WA_2026-12-12.md](ANALISIS_BOT_WA_2026-12-12.md). **Tanpa migration baru.** Belum di-deploy.
+
+**Masalah:** maksud pelanggan dibaca dari kata kunci saja, jadi kalimat yang tidak memuat kata kunci ("pelayanan kalian bikin saya emosi", "yang kemarin gimana kelanjutannya") jatuh ke UNKNOWN.
+
+**Langkah PAHAM (`lib/wa-ai-understand.ts`):** AI kecil mengisi formulir JSON tentang gabungan gelembung yang belum dijawab: topik (beli/servis/rakit/belum jelas), intent, suasana (netral/senang/ragu/kesal/buru), perlu manusia (alasan), budget, pemakaian, merek, layar, touchscreen, keberatan. Semua nilai dari daftar tetap (JSON schema strict), lalu divalidasi lagi di kode (`sanitizeUnderstanding`): nilai di luar daftar dibuang, angka tak masuk akal dibuang, keluaran rusak = ditolak. AI ini tidak menulis balasan, tidak melihat stok/harga, dan tidak menerima nama/nomor pelanggan. Isi chat diperlakukan sebagai data (ada instruksi anti-injeksi).
+
+**Aturan keselamatan penggabungan (`combineUnderstanding`):**
+- AI hanya boleh MENAIKKAN ke admin (marah, nego, bayar, minta admin, di luar kemampuan), tidak pernah menurunkan. Intent berisiko dari kata kunci (komplain, refund, klaim garansi, bayar, nego, minta admin) tidak bisa diganti AI.
+- AI mengganti intent hanya bila hasil kata kunci lemah (UNKNOWN, sapaan, katalog, stok, alamat, jam).
+- Angka budget dari kata kunci menang atas tebakan AI; pemakaian, merek, keberatan digabung.
+- Topik: kata kunci dulu, lalu topik AI (kecuali "belum jelas"), lalu topik sebelumnya.
+- Suasana RAGU/BURU menambah arahan nada ke penulis (`moodGuidance`); tampil di Telegram.
+
+**Kapan dilewati (hemat biaya, tanpa risiko):** setting `understand_enabled` = false; jalur n8n yang sudah memberi intent; pelanggan bukan AUTO_SAFE; sudah di tangan admin (WAITING_ADMIN atau admin sudah membalas dan AI tidak boleh takeover); kata kunci sudah memastikan perlu admin. Dijalankan sebelum transaksi database (memanggil jaringan, batas 8 detik). Gagal/timeout = bot memakai kata kunci seperti sebelumnya, tidak pernah menghambat balasan. Pemahaman dibuang bila gelembung berubah sejak AI membacanya.
+
+**Model:** `OPENAI_MODEL_SMALL` bila diisi (disarankan model kecil dan murah), selain itu `OPENAI_MODEL`. Belum diisi di Coolify; tanpa itu langkah ini memakai model yang sama dengan penulis.
+
+**Terekam:** event `WA_INCOMING_POLICY_DECISION` memuat `understood`, `mood`, `escalatedByAi`, sehingga ketepatan AI bisa ditinjau nanti.
+
+**Pengujian:** `npm run test:wa-ai` (43 tes) + 18 skenario integrasi di Postgres sementara, termasuk: marah tanpa kata kunci dinaikkan ke admin, AI tidak bisa menurunkan intent bayar, PAHAM gagal tetap dibalas, topik/kebutuhan/suasana sampai ke penulis, saklar `understand_enabled`. OpenAI ditiru; **belum diuji dengan model sungguhan**, jadi ketepatan pembacaan AI baru bisa dinilai lewat set tes (urutan 11) atau pemantauan nyata.
