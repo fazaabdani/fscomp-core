@@ -9,7 +9,19 @@ import {
   normalizeWaIntent,
   normalizeWaPhone
 } from "./wa-ai-incoming";
-import { decideWaAiPolicy, detectWaGreetingCorrection } from "./wa-ai-policy";
+import {
+  collectPendingInbound,
+  decideWaAiPolicy,
+  defaultReplyDebounceSeconds,
+  detectWaGreetingCorrection,
+  handoverSendsBridgeMessage,
+  isStoreOpenNow,
+  maxReplyDebounceSeconds,
+  replyDelayMs,
+  resolveWaAiTopic,
+  type WaAiTopic
+} from "./wa-ai-policy";
+import { sendFonnteMessage } from "./fonnte-client";
 import {
   waAiAdminRequiredMessage,
   waAiBookingBridgeMessage,
@@ -38,8 +50,20 @@ export type WaIncomingInput = {
   raw?: unknown;
 };
 
+export type WaSkipReason =
+  | "ai_disabled"
+  | "channel_inactive"
+  | "rate_limited"
+  | "duplicate_message"
+  | "not_due"
+  | "nothing_pending";
+
+export type WaReceiveResult =
+  | { ok: true; skipped: true; reason: Exclude<WaSkipReason, "not_due" | "nothing_pending"> }
+  | { ok: true; skipped: false; conversationId: string; replyInMs: number };
+
 export type WaIncomingResult =
-  | { ok: true; skipped: true; reason: "ai_disabled" | "channel_inactive" | "rate_limited" | "duplicate_message" }
+  | { ok: true; skipped: true; reason: WaSkipReason }
   | {
       ok: true;
       skipped: false;
@@ -49,41 +73,95 @@ export type WaIncomingResult =
       leadScore: WaLeadScore;
       riskLevel: WaRiskLevel;
       intent: string;
+      topic: WaAiTopic;
       decision: ReturnType<typeof decideWaAiPolicy>;
       eventId: string;
       draftReply: string;
+      delivered?: boolean;
+      superseded?: boolean;
       telegram: { queued: boolean; text: string };
     };
+
+const TOPIC_MEMORY_MS = 12 * 60 * 60 * 1000;
+const topicValues: WaAiTopic[] = ["BELI", "SERVIS", "RAKIT", "BELUM_JELAS"];
+
+function isServiceTopic(topic: WaAiTopic | null | undefined) {
+  return topic === "SERVIS" || topic === "RAKIT";
+}
+
+/**
+ * Topik (beli/servis/rakit) disimpan di payload event keputusan terakhir, jadi tidak butuh kolom
+ * baru. Hanya dipakai kalau pesan sebelumnya masih baru (12 jam), supaya obrolan basi minggu lalu
+ * tidak menentukan arah pesan hari ini.
+ */
+async function readPreviousTopic(
+  tx: Prisma.TransactionClient,
+  conversationId: string,
+  now: Date
+): Promise<WaAiTopic | null> {
+  const event = await tx.waAiEventLog.findFirst({
+    where: { conversationId, eventType: "WA_INCOMING_POLICY_DECISION" },
+    orderBy: { createdAt: "desc" },
+    select: { payload: true, createdAt: true }
+  });
+  if (!event || now.getTime() - event.createdAt.getTime() > TOPIC_MEMORY_MS) return null;
+  const topic = (event?.payload as { topic?: unknown } | null)?.topic;
+  return topicValues.find((value) => value === topic) ?? null;
+}
 
 async function responseDraft(input: {
   action: string;
   reason: string;
-  outsideOperationalHours: boolean;
+  intent: string;
   allowSafeCatalog: boolean;
   recentMessages: WaAiCatalogReplyMessage[];
   preferredGreeting?: string | null;
+  topic: WaAiTopic;
+  previousTopic: WaAiTopic | null;
+  storeOpen: boolean;
 }) {
-  if (input.outsideOperationalHours && input.action === "AUTO_REPLY") return waAiOutsideHoursMessage();
-  if (input.reason === "general_service_inquiry") return waAiGeneralServiceBridgeMessage();
-  if (input.action === "BRIDGE_AND_HANDOVER") return waAiBookingBridgeMessage();
+  const closed = !input.storeOpen;
+
+  if (input.action === "BLOCK_AI") return "";
+
+  // Pesan jembatan hanya sekali. Setelah di tangan admin, bot diam.
+  if (input.action === "HANDOVER_ADMIN") {
+    return handoverSendsBridgeMessage(input.reason) ? waAiAdminRequiredMessage({ closed }) : "";
+  }
+  if (input.action === "BRIDGE_AND_HANDOVER") return waAiBookingBridgeMessage({ closed });
   if (input.reason === "catalog_error") return waAiCatalogErrorMessage();
 
-  if (input.action === "AUTO_REPLY" && input.allowSafeCatalog) {
-    const generated = await generateWaAiCatalogReply({
-      messages: input.recentMessages,
-      preferredGreeting: input.preferredGreeting
-    });
-    if (generated) return generated.reply;
-    return waAiCatalogErrorMessage();
+  // Pertama kali pelanggan bilang servis: template tetap. Setelahnya (biaya? tipe? keluhan?)
+  // dijawab AI mode servis, bukan ditawari laptop.
+  if (input.intent === "GENERAL_SERVICE" && !isServiceTopic(input.previousTopic)) {
+    return waAiGeneralServiceBridgeMessage({ closed });
   }
 
-  if (input.action === "HANDOVER_ADMIN") return waAiAdminRequiredMessage();
+  const serviceMode = isServiceTopic(input.topic);
+  if (input.action === "AUTO_REPLY" && (input.allowSafeCatalog || serviceMode)) {
+    const generated = await generateWaAiCatalogReply({
+      messages: input.recentMessages,
+      preferredGreeting: input.preferredGreeting,
+      topic: input.topic
+    });
+    if (generated) return generated.reply;
+    if (serviceMode) return waAiGeneralServiceBridgeMessage({ closed });
+    return closed ? waAiOutsideHoursMessage() : waAiCatalogErrorMessage();
+  }
+
   return "";
 }
 
-function telegramEventType(input: { action: string; reason: string; riskLevel: string; intent: string }) {
+function telegramEventType(input: {
+  action: string;
+  reason: string;
+  riskLevel: string;
+  intent: string;
+  topic: WaAiTopic;
+}) {
   if (input.riskLevel === "RISK") return "RISK";
   if (input.reason === "hot_lead") return "HOT_SERIOUS";
+  if (input.action === "AUTO_REPLY" && isServiceTopic(input.topic)) return "GENERAL_SERVICE";
   if (input.reason === "general_service_inquiry") return "GENERAL_SERVICE";
   if (input.reason === "troubleshooting_inquiry") return "TROUBLESHOOTING";
   if (input.intent === "ADMIN_REQUEST") return "ADMIN_REQUEST";
@@ -102,12 +180,27 @@ async function isWaAiEnabled(): Promise<boolean> {
   return setting.value !== false;
 }
 
+
+const REPLY_LEASE_MS = 2 * 60_000;
+
+async function getReplyDebounceSeconds(): Promise<number> {
+  const setting = await prisma.waAiSetting.findUnique({ where: { key: "reply_debounce_seconds" } });
+  const raw = setting?.value;
+  const value = typeof raw === "number" ? raw : typeof raw === "string" && raw.trim() ? Number(raw) : NaN;
+  if (!Number.isFinite(value)) return defaultReplyDebounceSeconds;
+  return Math.min(Math.max(value, 0), maxReplyDebounceSeconds);
+}
+
 /**
- * Titik masuk tunggal untuk memproses satu pesan WA masuk, dipakai oleh endpoint n8n
- * (app/api/integrations/n8n/wa-incoming) maupun endpoint langsung Fonnte (app/api/wa/webhook)
- * supaya policy engine, rate limit, dan generate balasan AI tidak dobel logic di dua tempat.
+ * TAHAP 1 dari 2: menerima pesan. Hanya menyimpan pesan dan menandai kapan bot boleh membalas
+ * (replyDueAt). Tidak memanggil AI dan tidak mengirim apa pun, jadi webhook bisa menjawab Fonnte
+ * seketika. Tiap gelembung baru menggeser replyDueAt, sehingga beberapa gelembung beruntun
+ * dibalas sekali.
  */
-export async function processWaIncomingMessage(input: WaIncomingInput): Promise<WaIncomingResult> {
+export async function receiveWaIncomingMessage(
+  input: WaIncomingInput,
+  options: { delayMs?: number } = {}
+): Promise<WaReceiveResult> {
   if (!(await isWaAiEnabled())) {
     return { ok: true, skipped: true, reason: "ai_disabled" };
   }
@@ -135,217 +228,342 @@ export async function processWaIncomingMessage(input: WaIncomingInput): Promise<
   }
 
   const now = new Date();
-  const intent = normalizeWaIntent(input.intent, input.message);
-  const leadScore = inferLeadScore(intent, input.leadScore);
-  const riskLevel = inferRiskLevel(intent, input.riskLevel);
+  const delayMs = options.delayMs ?? replyDelayMs(input.message, await getReplyDebounceSeconds());
+  const replyDueAt = new Date(now.getTime() + delayMs);
   const rawPayload = (input.raw === undefined || input.raw === null ? input : input.raw) as Prisma.InputJsonValue;
 
-  let result;
   try {
-    result = await prisma.$transaction(async (tx) => {
-    let customer = await tx.waCustomer.upsert({
-      where: { phone },
-      create: {
-        phone,
-        name: input.customerName || null,
-        customerAiPolicy: "AUTO_SAFE"
-      },
-      update: {
-        ...(input.customerName ? { name: input.customerName } : {})
-      }
-    });
-
-    const greetingCorrection = detectWaGreetingCorrection(input.message);
-    if (greetingCorrection && greetingCorrection !== customer.preferredGreeting) {
-      customer = await tx.waCustomer.update({
-        where: { id: customer.id },
-        data: { preferredGreeting: greetingCorrection }
+    const conversationId = await prisma.$transaction(async (tx) => {
+      let customer = await tx.waCustomer.upsert({
+        where: { phone },
+        create: { phone, name: input.customerName || null, customerAiPolicy: "AUTO_SAFE" },
+        update: { ...(input.customerName ? { name: input.customerName } : {}) }
       });
-    }
 
-    const openConversation = await tx.waConversation.findFirst({
-      where: {
-        customerId: customer.id,
-        status: { in: ["OPEN", "PENDING_ADMIN", "WAITING_ADMIN"] }
-      },
-      orderBy: { updatedAt: "desc" }
-    });
-
-    const conversation = openConversation
-      ? await tx.waConversation.update({
-          where: { id: openConversation.id },
-          data: {
-            phone,
-            leadScore,
-            riskLevel,
-            intent,
-            lastMessageAt: now
-          }
-        })
-      : await tx.waConversation.create({
-          data: {
-            customerId: customer.id,
-            phone,
-            leadScore,
-            riskLevel,
-            intent,
-            lastMessageAt: now
-          }
+      const greetingCorrection = detectWaGreetingCorrection(input.message);
+      if (greetingCorrection && greetingCorrection !== customer.preferredGreeting) {
+        customer = await tx.waCustomer.update({
+          where: { id: customer.id },
+          data: { preferredGreeting: greetingCorrection }
         });
-
-    await tx.waMessage.create({
-      data: {
-        conversationId: conversation.id,
-        direction: "INBOUND",
-        senderName: input.customerName || null,
-        body: input.message,
-        rawPayload,
-        providerMessageId: input.messageId || null
       }
-    });
 
-    const recentMessages = await tx.waMessage.findMany({
-      where: { conversationId: conversation.id },
-      orderBy: { createdAt: "desc" },
-      take: 10,
-      select: { direction: true, body: true }
-    });
-
-    const decision = decideWaAiPolicy({
-      customerPolicy: customer.customerAiPolicy,
-      status: conversation.status,
-      leadScore,
-      riskLevel,
-      intent,
-      aiTakeoverAllowed: conversation.aiTakeoverAllowed,
-      lastAdminResponseAt: conversation.lastAdminResponseAt
-    });
-
-    const summary = buildWaConversationSummary({
-      customer,
-      conversation,
-      intent,
-      lastMessage: input.message
-    });
-
-    const nextStatus = decision.nextStatus ?? conversation.status;
-    const updatedConversation = await tx.waConversation.update({
-      where: { id: conversation.id },
-      data: {
-        status: nextStatus,
-        summary
-      }
-    });
-
-    const event = await tx.waAiEventLog.create({
-      data: {
-        conversationId: conversation.id,
-        eventType: "WA_INCOMING_POLICY_DECISION",
-        status: decision.action === "AUTO_REPLY" ? "INFO" : "QUEUED",
-        reason: decision.reason,
-        payload: {
-          action: decision.action,
-          nextStatus,
-          notifyAdmin: decision.notifyAdmin,
-          allowSafeCatalog: decision.allowSafeCatalog,
-          outsideOperationalHours: decision.outsideOperationalHours,
-          intent,
-          leadScore,
-          riskLevel
-        }
-      }
-    });
-
-    const notifyEventType = telegramEventType({
-      action: decision.action,
-      reason: decision.reason,
-      riskLevel,
-      intent
-    });
-    const shouldNotify = decision.notifyAdmin && shouldSendWaAiTelegram(notifyEventType);
-    const telegramText = shouldNotify
-      ? formatWaAiTelegramMessage({
-          customerName: customer.name,
-          phone,
-          leadScore,
-          riskLevel,
-          intent,
-          lastMessage: input.message,
-          summary
-        })
-      : "";
-
-    if (shouldNotify) {
-      const dedupeKey = waAiTelegramDedupeKey({
-        conversationId: conversation.id,
-        eventType: notifyEventType,
-        bucket: now.toISOString().slice(0, 13)
+      const openConversation = await tx.waConversation.findFirst({
+        where: { customerId: customer.id, status: { in: ["OPEN", "PENDING_ADMIN", "WAITING_ADMIN"] } },
+        orderBy: { updatedAt: "desc" }
       });
 
-      await tx.waTelegramNotificationLog.upsert({
-        where: { dedupeKey },
-        update: { status: "QUEUED" },
-        create: {
+      const conversation = openConversation
+        ? await tx.waConversation.update({
+            where: { id: openConversation.id },
+            data: { phone, lastMessageAt: now, replyDueAt }
+          })
+        : await tx.waConversation.create({
+            data: { customerId: customer.id, phone, lastMessageAt: now, replyDueAt }
+          });
+
+      await tx.waMessage.create({
+        data: {
           conversationId: conversation.id,
-          eventType: notifyEventType,
-          dedupeKey,
-          status: "QUEUED"
+          direction: "INBOUND",
+          senderName: input.customerName || null,
+          body: input.message,
+          rawPayload,
+          providerMessageId: input.messageId || null
         }
       });
-    }
 
-    return {
-      customer,
-      conversation: updatedConversation,
-      decision,
-      event,
-      summary,
-      shouldNotify,
-      telegramText,
-      recentMessages: recentMessages.slice().reverse()
-    };
+      return conversation.id;
     });
+
+    return { ok: true, skipped: false, conversationId, replyInMs: delayMs };
   } catch (error) {
     if (input.messageId && error instanceof Prisma.PrismaClientKnownRequestError && error.code === "P2002") {
       return { ok: true, skipped: true, reason: "duplicate_message" };
     }
     throw error;
   }
+}
 
-  const draftReply = await responseDraft({
-    action: result.decision.action,
-    reason: result.decision.reason,
-    outsideOperationalHours: result.decision.outsideOperationalHours,
-    allowSafeCatalog: result.decision.allowSafeCatalog,
-    recentMessages: result.recentMessages,
-    preferredGreeting: result.customer.preferredGreeting
+type ReplyHints = { intent?: string | null; leadScore?: WaLeadScore; riskLevel?: WaRiskLevel };
+
+/**
+ * TAHAP 2 dari 2: membalas. Mengklaim percakapan yang sudah jatuh tempo (hanya satu proses yang
+ * menang), menggabung semua gelembung yang belum dijawab jadi satu pertanyaan, menjalankan
+ * keputusan kebijakan, menyusun balasan, lalu mengirim lewat Fonnte (deliver "fonnte") atau
+ * mengembalikannya ke pemanggil (deliver "return", jalur n8n lama).
+ */
+export async function processWaConversationReply(
+  conversationId: string,
+  options: { deliver: "fonnte" | "return"; hints?: ReplyHints }
+): Promise<WaIncomingResult> {
+  const claimNow = new Date();
+  const lease = new Date(claimNow.getTime() + REPLY_LEASE_MS);
+  const claimed = await prisma.waConversation.updateMany({
+    where: { id: conversationId, replyDueAt: { lte: claimNow } },
+    data: { replyDueAt: lease }
+  });
+  if (claimed.count === 0) return { ok: true, skipped: true, reason: "not_due" };
+
+  const release = () =>
+    prisma.waConversation.updateMany({ where: { id: conversationId, replyDueAt: lease }, data: { replyDueAt: null } });
+
+  try {
+    // Saklar mati yang dinyalakan saat menunggu tetap dihormati.
+    if (!(await isWaAiEnabled())) {
+      await release();
+      return { ok: true, skipped: true, reason: "ai_disabled" };
+    }
+
+    const now = new Date();
+    const hints = options.hints;
+
+    const result = await prisma.$transaction(async (tx) => {
+      const row = await tx.waConversation.findUnique({ where: { id: conversationId }, include: { customer: true } });
+      if (!row) return null;
+      const { customer, ...conversation } = row;
+
+      const recent = await tx.waMessage.findMany({
+        where: { conversationId },
+        orderBy: { createdAt: "desc" },
+        take: 30,
+        select: { direction: true, body: true }
+      });
+      const pending = collectPendingInbound(recent);
+      if (pending.length === 0) return null;
+      const mergedMessage = pending.join("\n");
+
+      const intent = normalizeWaIntent(hints?.intent, mergedMessage);
+      const leadScore = inferLeadScore(intent, hints?.leadScore);
+      const riskLevel = inferRiskLevel(intent, hints?.riskLevel);
+
+      const previousTopic = await readPreviousTopic(tx, conversationId, now);
+      const topic = resolveWaAiTopic(mergedMessage, previousTopic);
+
+      const decision = decideWaAiPolicy({
+        customerPolicy: customer.customerAiPolicy,
+        status: conversation.status,
+        leadScore,
+        riskLevel,
+        intent,
+        aiTakeoverAllowed: conversation.aiTakeoverAllowed,
+        lastAdminResponseAt: conversation.lastAdminResponseAt,
+        now
+      });
+
+      const summary = buildWaConversationSummary({ customer, conversation, intent, topic, lastMessage: mergedMessage });
+      const nextStatus = decision.nextStatus ?? conversation.status;
+      const updatedConversation = await tx.waConversation.update({
+        where: { id: conversationId },
+        data: { status: nextStatus, summary, leadScore, riskLevel, intent }
+      });
+
+      const event = await tx.waAiEventLog.create({
+        data: {
+          conversationId,
+          eventType: "WA_INCOMING_POLICY_DECISION",
+          status: decision.action === "AUTO_REPLY" ? "INFO" : "QUEUED",
+          reason: decision.reason,
+          payload: {
+            action: decision.action,
+            nextStatus,
+            notifyAdmin: decision.notifyAdmin,
+            allowSafeCatalog: decision.allowSafeCatalog,
+            outsideOperationalHours: decision.outsideOperationalHours,
+            intent,
+            topic,
+            leadScore,
+            riskLevel,
+            bubbles: pending.length
+          }
+        }
+      });
+
+      const notifyEventType = telegramEventType({ action: decision.action, reason: decision.reason, riskLevel, intent, topic });
+      // Topik servis/rakit selalu memberi tahu admin (sekali per jam per percakapan), karena bot
+      // tidak punya data servis dan tidak boleh menjawab biaya.
+      const notifyAdmin = decision.notifyAdmin || (decision.action === "AUTO_REPLY" && isServiceTopic(topic));
+      const shouldNotify = notifyAdmin && shouldSendWaAiTelegram(notifyEventType);
+      const telegramText = shouldNotify
+        ? formatWaAiTelegramMessage({
+            customerName: customer.name,
+            phone: conversation.phone,
+            leadScore,
+            riskLevel,
+            intent,
+            topic,
+            lastMessage: mergedMessage,
+            summary
+          })
+        : "";
+
+      if (shouldNotify) {
+        const dedupeKey = waAiTelegramDedupeKey({
+          conversationId,
+          eventType: notifyEventType,
+          bucket: now.toISOString().slice(0, 13)
+        });
+        await tx.waTelegramNotificationLog.upsert({
+          where: { dedupeKey },
+          update: { status: "QUEUED" },
+          create: { conversationId, eventType: notifyEventType, dedupeKey, status: "QUEUED" }
+        });
+      }
+
+      return {
+        customer,
+        conversation: updatedConversation,
+        decision,
+        event,
+        topic,
+        previousTopic,
+        intent,
+        leadScore,
+        riskLevel,
+        shouldNotify,
+        telegramText,
+        recentMessages: recent.slice(0, 10).reverse()
+      };
+    });
+
+    if (!result) {
+      await release();
+      return { ok: true, skipped: true, reason: "nothing_pending" };
+    }
+
+    const draftReply = await responseDraft({
+      action: result.decision.action,
+      reason: result.decision.reason,
+      intent: result.intent,
+      allowSafeCatalog: result.decision.allowSafeCatalog,
+      recentMessages: result.recentMessages,
+      preferredGreeting: result.customer.preferredGreeting,
+      topic: result.topic,
+      previousTopic: result.previousTopic,
+      storeOpen: isStoreOpenNow(now)
+    });
+
+    let delivered: boolean | undefined;
+    let superseded = false;
+
+    if (draftReply) {
+      // Pelanggan menulis lagi saat AI menyusun jawaban: buang jawaban basi, gelembung baru
+      // diproses ulang bersama yang lama. Hanya untuk jawaban AI; pesan jembatan ke admin
+      // (template, status sudah berubah) tetap dikirim.
+      if (result.decision.action === "AUTO_REPLY") {
+        const fresh = await prisma.waConversation.findUnique({
+          where: { id: conversationId },
+          select: { replyDueAt: true }
+        });
+        superseded = fresh?.replyDueAt?.getTime() !== lease.getTime();
+      }
+
+      if (superseded) {
+        await prisma.waAiEventLog.create({
+          data: { conversationId, eventType: "WA_REPLY_SUPERSEDED", status: "INFO", reason: "customer_wrote_again" }
+        });
+      } else {
+        await prisma.waMessage.create({
+          data: { conversationId, direction: "AI_OUTBOUND", body: draftReply }
+        });
+        if (options.deliver === "fonnte") {
+          delivered = await sendFonnteMessage({ target: result.conversation.phone, message: draftReply });
+          await prisma.waAiEventLog.create({
+            data: {
+              conversationId,
+              eventType: "DIRECT_REPLY_SENT",
+              status: delivered ? "SENT" : "FAILED",
+              reason: delivered ? null : "fonnte_send_failed"
+            }
+          });
+        }
+      }
+    }
+
+    await release();
+
+    return {
+      ok: true,
+      skipped: false,
+      conversationId,
+      customerId: result.customer.id,
+      status: result.conversation.status,
+      leadScore: result.leadScore,
+      riskLevel: result.riskLevel,
+      intent: result.intent,
+      topic: result.topic,
+      decision: result.decision,
+      eventId: result.event.id,
+      draftReply: superseded ? "" : draftReply,
+      delivered,
+      superseded,
+      telegram: { queued: result.shouldNotify, text: result.telegramText }
+    };
+  } catch (error) {
+    await prisma.waAiEventLog
+      .create({
+        data: {
+          conversationId,
+          eventType: "WA_REPLY_PROCESS_FAILED",
+          status: "FAILED",
+          reason: error instanceof Error ? error.message.slice(0, 300) : "unknown_error"
+        }
+      })
+      .catch(() => undefined);
+    await release().catch(() => undefined);
+    throw error;
+  }
+}
+
+/** Jadwalkan balasan di proses ini. Cadangannya: sapuan (processDueWaReplies) bila proses mati. */
+export function scheduleWaReply(conversationId: string, delayMs: number) {
+  return setTimeout(() => {
+    processWaConversationReply(conversationId, { deliver: "fonnte" }).catch((error) => {
+      console.error("[wa-ai] balasan terjadwal gagal", error);
+    });
+  }, delayMs + 250);
+}
+
+/**
+ * Proses semua percakapan yang balasannya sudah jatuh tempo tapi belum tertangani (server
+ * restart saat menunggu, atau proses mati di tengah jalan). Dipanggil sapuan terjadwal dan,
+ * sebagai pengaman, tiap ada pesan masuk baru.
+ */
+export async function processDueWaReplies(options: { limit?: number } = {}) {
+  const due = await prisma.waConversation.findMany({
+    where: { replyDueAt: { lte: new Date() } },
+    orderBy: { replyDueAt: "asc" },
+    take: options.limit ?? 10,
+    select: { id: true }
   });
 
-  if (draftReply) {
-    await prisma.waMessage.create({
-      data: {
-        conversationId: result.conversation.id,
-        direction: "AI_OUTBOUND",
-        body: draftReply
+  let processed = 0;
+  let replied = 0;
+  let failed = 0;
+  for (const { id } of due) {
+    try {
+      const result = await processWaConversationReply(id, { deliver: "fonnte" });
+      if (!result.skipped) {
+        processed += 1;
+        if (result.draftReply) replied += 1;
       }
-    });
-  }
-
-  return {
-    ok: true,
-    skipped: false,
-    conversationId: result.conversation.id,
-    customerId: result.customer.id,
-    status: result.conversation.status,
-    leadScore,
-    riskLevel,
-    intent,
-    decision: result.decision,
-    eventId: result.event.id,
-    draftReply,
-    telegram: {
-      queued: result.shouldNotify,
-      text: result.telegramText
+    } catch (error) {
+      failed += 1;
+      console.error("[wa-ai] sapuan gagal memproses", id, error);
     }
-  };
+  }
+  return { checked: due.length, processed, replied, failed };
+}
+
+/**
+ * Jalur lama yang sinkron (endpoint n8n): terima lalu langsung proses tanpa jeda, balasan
+ * dikembalikan ke pemanggil. Perilakunya sama dengan sebelum ada jeda gabung gelembung.
+ */
+export async function processWaIncomingMessage(input: WaIncomingInput): Promise<WaIncomingResult> {
+  const received = await receiveWaIncomingMessage(input, { delayMs: 0 });
+  if (received.skipped) return received;
+  return processWaConversationReply(received.conversationId, {
+    deliver: "return",
+    hints: { intent: input.intent, leadScore: input.leadScore, riskLevel: input.riskLevel }
+  });
 }

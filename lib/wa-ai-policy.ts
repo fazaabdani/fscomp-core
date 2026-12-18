@@ -15,9 +15,11 @@ export type WaAiIntent =
   | "STOCK_SIMPLE"
   | "HOT_LEAD"
   | "PAYMENT"
+  | "PAYMENT_INFO"
   | "NEGOTIATION"
   | "COMPLAINT"
   | "WARRANTY"
+  | "WARRANTY_INFO"
   | "REFUND"
   | "ADMIN_REQUEST"
   | "UNKNOWN";
@@ -76,21 +78,28 @@ const safeIntents = new Set<WaAiIntent>([
   "ADDRESS",
   "HOURS",
   "STOCK_SIMPLE",
+  "PAYMENT_INFO",
+  "WARRANTY_INFO",
   "UNKNOWN"
 ]);
 
+/**
+ * Jam buka toko (konfirmasi Faza 19 Des 2026): Senin-Sabtu 09.00-17.00, Ahad libur.
+ * Di luar jam itu tutup kecuali sudah janjian dengan admin. Hari yang tidak ada di daftar = tutup.
+ */
 export const defaultStoreOperationalHours: StoreOperationalHours = {
   timezone: "Asia/Jakarta",
   days: [
-    { day: 1, open: "08:00", close: "21:00" },
-    { day: 2, open: "08:00", close: "21:00" },
-    { day: 3, open: "08:00", close: "21:00" },
-    { day: 4, open: "08:00", close: "21:00" },
-    { day: 5, open: "08:00", close: "21:00" },
-    { day: 6, open: "08:00", close: "21:00" },
-    { day: 0, open: "08:00", close: "21:00" }
+    { day: 1, open: "09:00", close: "17:00" },
+    { day: 2, open: "09:00", close: "17:00" },
+    { day: 3, open: "09:00", close: "17:00" },
+    { day: 4, open: "09:00", close: "17:00" },
+    { day: 5, open: "09:00", close: "17:00" },
+    { day: 6, open: "09:00", close: "17:00" }
   ]
 };
+
+export const storeHoursText = "Senin-Sabtu pukul 09.00-17.00 (Ahad libur)";
 
 function timeToMinutes(value: string) {
   const [hour = "0", minute = "0"] = value.split(":");
@@ -244,23 +253,110 @@ export function decideWaAiPolicy(input: WaAiPolicyInput): WaAiPolicyDecision {
   };
 }
 
+/**
+ * Semua pola memakai batas kata (\b). Tanpa itu, "kurang lebih" terbaca nego, "internetan" terbaca
+ * nego ("net"), "specs" terbaca minta admin ("cs"), "lagi" terbaca laptop lag, dan percakapan
+ * langsung terkunci ke admin (ditemukan 12 Des 2026, lihat docs/ANALISIS_BOT_WA_2026-12-12.md).
+ */
+const patterns = {
+  adminRequest: /\b(admin\w*|manusia|cs|orangnya|operator)\b/,
+  refund: /\b(marah|kecewa|refund|balikin uang|kembalikan uang|uang kembali)\b/,
+  complaint: /\b(komplain\w*|keluhan)\b/,
+  warrantyClaim: /\b(klaim\w*|claim)\b/,
+  warranty: /\bgaransi\w*/,
+  // "garansi" + masalah/riwayat pembelian = klaim sungguhan, bukan tanya-tanya sebelum beli
+  warrantyProblem:
+    /\b(rusak\w*|mati|error\w*|bermasalah|lemot|blank|nge-?hang\w*|ga bisa|gak bisa|tidak bisa|kemarin|minggu lalu|bulan lalu|sudah beli|udah beli|beli di sini|beli disini|nota)\b/,
+  service:
+    /\b(servis\w*|service\w*|rakit pc|rakit komputer|reparasi\w*|perbaikan|(?:instal|install) ulang|upgrade|ganti (?:keyboard|lcd|layar|baterai|batre|ssd|hdd|charger|kipas|engsel))\b/,
+  troubleshooting:
+    /\b(rusak\w*|bermasalah|tidak normal|mati|error\w*|lemot\w*|nge-?hang\w*|hang|ngadat\w*|nge-?lag|lag|lagging|blank|bluescreen|tidak mau nyala|ga mau nyala|gak mau nyala|overheat)\b/,
+  // transfer/DP/booking yang sudah niat bayar = admin. Tanya cara bayar biasa = PAYMENT_INFO
+  payment:
+    /\b(rekening|no rek|norek|bukti (?:transfer|tf)|(?:sudah|udah) (?:transfer|tf|bayar)|mau (?:transfer|tf|dp|bayar|booking)|saya (?:transfer|dp|bayar)|booking\w*|pelunasan|lunasi)\b/,
+  negotiation:
+    /\b(nego\w*|tawar\w*|diskon|kurangin|dikurangi|bisa kurang(?! lebih)|kurang dikit|harga pas|pasnya|net|potongan|murahin|murah dikit)\b/,
+  hotLead: /\b(jadi ambil|mau ambil|deal|fix|langsung ambil|saya ambil)\b/,
+  paymentInfo: /\b(transfer\w*|tf|dp|bayar\w*|pembayaran|cod|cicil\w*|kredit|qris|tempo|ewallet|cash|tunai)\b/,
+  stock: /\b(stok|stock|ready|ada unit|tersedia|masih ada)\b/,
+  catalog:
+    /\b(katalog|laptop|notebook|produk|rekomen\w*|budget|thinkpad|ideapad|vivobook|latitude|macbook|ryzen|inch|inci|jutaan|juta|jt)\b/,
+  hours: /\b(jam buka|buka jam|tutup jam|hari ini buka|jam berapa (?:buka|tutup)|libur|buka (?:nggak|ga|gak|tidak))\b/,
+  address: /\b(alamat|lokasi|maps|toko|dimana|di mana)\b/,
+  greeting: /\b(halo|hai|hi|hello|assalam\w*|selamat|pagi|siang|sore|malam|permisi)\b/
+};
+
 export function inferWaAiIntent(message: string): WaAiIntent {
   const text = message.toLowerCase();
-  if (/(admin|manusia|cs|orangnya|operator)/.test(text)) return "ADMIN_REQUEST";
-  if (/(marah|kecewa|refund|balikin uang|uang kembali)/.test(text)) return "REFUND";
-  if (/(komplain|keluhan)/.test(text)) return "COMPLAINT";
-  if (/(garansi|klaim)/.test(text)) return "WARRANTY";
-  if (/(servis|service|rakit pc|rakit komputer|reparasi|perbaikan)/.test(text)) return "GENERAL_SERVICE";
-  if (/(rusak|bermasalah|tidak normal|mati|error|lemot|lag|nge-?hang|ngadat)/.test(text)) return "TROUBLESHOOTING";
-  if (/(rekening|transfer|dp|booking|bayar|pembayaran)/.test(text)) return "PAYMENT";
-  if (/(nego|diskon|kurang|net|pasnya)/.test(text)) return "NEGOTIATION";
-  if (/(jadi ambil|mau ambil|deal|fix|langsung ambil)/.test(text)) return "HOT_LEAD";
-  if (/(stok|ready|ada unit|tersedia)/.test(text)) return "STOCK_SIMPLE";
-  if (/(katalog|laptop|produk|rekomendasi|budget)/.test(text)) return "CATALOG";
-  if (/(alamat|lokasi|maps|toko)/.test(text)) return "ADDRESS";
-  if (/(jam buka|buka jam|tutup jam|hari ini buka)/.test(text)) return "HOURS";
-  if (/(halo|hai|assalam|pagi|siang|sore|malam)/.test(text)) return "GREETING";
+  if (patterns.adminRequest.test(text)) return "ADMIN_REQUEST";
+  if (patterns.refund.test(text)) return "REFUND";
+  if (patterns.complaint.test(text)) return "COMPLAINT";
+  if (patterns.warrantyClaim.test(text)) return "WARRANTY";
+  if (patterns.warranty.test(text)) {
+    return patterns.warrantyProblem.test(text) ? "WARRANTY" : "WARRANTY_INFO";
+  }
+  if (patterns.service.test(text)) return "GENERAL_SERVICE";
+  if (patterns.troubleshooting.test(text)) return "TROUBLESHOOTING";
+  if (patterns.payment.test(text)) return "PAYMENT";
+  if (patterns.negotiation.test(text)) return "NEGOTIATION";
+  if (patterns.hotLead.test(text)) return "HOT_LEAD";
+  if (patterns.paymentInfo.test(text)) return "PAYMENT_INFO";
+  if (patterns.stock.test(text)) return "STOCK_SIMPLE";
+  if (patterns.catalog.test(text)) return "CATALOG";
+  if (patterns.hours.test(text)) return "HOURS";
+  if (patterns.address.test(text)) return "ADDRESS";
+  if (patterns.greeting.test(text)) return "GREETING";
   return "UNKNOWN";
+}
+
+/**
+ * Nomor yang sama dipakai untuk jual-beli laptop DAN servis/rakit PC. Topik dipakai untuk memilah
+ * keduanya. Topik bersifat lengket (sticky): "berapa biayanya?" setelah pelanggan bilang laptopnya
+ * rusak tetap SERVIS, bukan tiba-tiba ditawari laptop.
+ */
+export type WaAiTopic = "BELI" | "SERVIS" | "RAKIT" | "BELUM_JELAS";
+
+const topicPatterns = {
+  rakit: /\brakit\b/,
+  // kata kerja servis yang jelas
+  service:
+    /\b(servis\w*|service\w*|reparasi\w*|perbaik\w*|(?:instal|install) ulang|ganti (?:keyboard|lcd|layar|baterai|batre|ssd|hdd|charger|kipas|engsel)|bersihin|cleaning|virus)\b/,
+  // gejala kerusakan
+  symptom:
+    /\b(rusak\w*|lemot\w*|error\w*|bluescreen|blank|hang|nge-?hang\w*|ngadat\w*|nge-?lag|lag|mati|tumpah|kesiram|jatuh|retak|pecah|tidak mau nyala|ga mau nyala|gak mau nyala)\b/,
+  buy: /\b(beli|membeli|budget|rekomen\w*|stok|stock|ready|katalog|jutaan|second|bekas|laptop baru|ada laptop|ada unit|cari laptop|cari unit)\b|\b\d+(?:[.,]\d+)?\s?(?:jt|juta)\b/
+};
+
+/** Topik dari satu pesan; null kalau pesannya sendiri tidak menunjukkan topik (mis. "berapa biayanya?"). */
+export function detectWaAiTopic(message: string): WaAiTopic | null {
+  const text = message.toLowerCase();
+  if (topicPatterns.rakit.test(text)) return "RAKIT";
+  const serviceHit = topicPatterns.service.test(text) || topicPatterns.symptom.test(text);
+  const buyHit = topicPatterns.buy.test(text);
+  if (serviceHit && buyHit) return "BELUM_JELAS";
+  if (serviceHit) return "SERVIS";
+  if (buyHit) return "BELI";
+  return null;
+}
+
+/** Topik berlaku sekarang: dari pesan ini kalau jelas, kalau tidak lanjutkan topik sebelumnya. */
+export function resolveWaAiTopic(message: string, previous: WaAiTopic | null | undefined): WaAiTopic {
+  return detectWaAiTopic(message) ?? previous ?? "BELUM_JELAS";
+}
+
+const handoverBridgeReasons = new Set(["admin_required_intent", "risk_detected", "unknown_or_unsafe"]);
+
+/**
+ * Pesan jembatan ("saya teruskan ke admin") hanya dikirim SEKALI, saat pertama kali diserahkan.
+ * Selama percakapan sudah di tangan admin (atau pelanggan VIP/admin-only), bot diam, bukan
+ * mengulang template tiap ada pesan masuk.
+ */
+export function handoverSendsBridgeMessage(reason: string): boolean {
+  return handoverBridgeReasons.has(reason);
+}
+
+export function isStoreOpenNow(date = new Date(), schedule = defaultStoreOperationalHours) {
+  return isWithinOperationalHours(date, schedule);
 }
 
 /**
@@ -276,4 +372,37 @@ export function detectWaGreetingCorrection(message: string): "Mas" | "Mbak" | nu
   if (negatedMas && !negatedMbak) return "Mbak";
   if (negatedMbak && !negatedMas) return "Mas";
   return null;
+}
+
+/** Jeda standar sebelum bot membalas, supaya beberapa gelembung chat dijawab sekali. */
+export const defaultReplyDebounceSeconds = 15;
+export const maxReplyDebounceSeconds = 60;
+
+/**
+ * Berapa lama menunggu gelembung berikutnya. 0 = langsung (mis. jalur n8n lama dan tes).
+ * Pertanyaan utuh ("...?" atau kalimat panjang) dijawab lebih cepat; potongan pendek
+ * ("kak", "halo", "ada laptop") ditunggu lebih lama karena biasanya masih disambung.
+ */
+export function replyDelayMs(lastMessage: string, baseSeconds: number = defaultReplyDebounceSeconds): number {
+  const base = Math.min(Math.max(Number.isFinite(baseSeconds) ? baseSeconds : defaultReplyDebounceSeconds, 0), maxReplyDebounceSeconds);
+  if (base === 0) return 0;
+  const text = lastMessage.trim();
+  const looksComplete = text.endsWith("?") || text.length >= 40;
+  const looksFragment = text.length <= 12 && !text.endsWith("?");
+  const factor = looksComplete ? 0.6 : looksFragment ? 1.5 : 1;
+  return Math.round(base * factor * 1000);
+}
+
+/**
+ * Gelembung masuk yang belum dijawab: semua pesan INBOUND setelah pesan keluar (bot/admin/sistem)
+ * terakhir. Input diurutkan terbaru dulu; hasil diurutkan terlama dulu. Kalau admin sudah
+ * membalas setelah pelanggan menulis, hasilnya kosong, jadi bot tidak menimpali.
+ */
+export function collectPendingInbound(newestFirst: Array<{ direction: string; body: string }>): string[] {
+  const pending: string[] = [];
+  for (const message of newestFirst) {
+    if (message.direction !== "INBOUND") break;
+    pending.push(message.body);
+  }
+  return pending.reverse();
 }

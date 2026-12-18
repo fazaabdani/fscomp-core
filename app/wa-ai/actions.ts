@@ -224,6 +224,39 @@ export async function updateWaAiPersonaAction(formData: FormData) {
   redirect("/wa-ai?success=persona-updated");
 }
 
+export async function updateWaAiStoreInfoAction(formData: FormData) {
+  const currentUser = await requireRole(["admin", "sales"]);
+  const validation = personaSchema.safeParse(formValues(formData).storeInfo);
+
+  if (!validation.success) {
+    redirect("/wa-ai?error=invalid-input");
+  }
+
+  const previous = await prisma.waAiSetting.findUnique({ where: { key: "store_info" } });
+
+  await prisma.$transaction([
+    prisma.waAiSetting.upsert({
+      where: { key: "store_info" },
+      update: { value: validation.data },
+      create: { key: "store_info", value: validation.data }
+    }),
+    prisma.waAiEventLog.create({
+      data: {
+        eventType: "ADMIN_STORE_INFO_UPDATE",
+        status: "INFO",
+        reason: `updated_by_${currentUser.username}`,
+        payload: {
+          previousValue: previous?.value ?? null,
+          nextValue: validation.data
+        }
+      }
+    })
+  ]);
+
+  revalidatePath("/wa-ai");
+  redirect("/wa-ai?success=store-info-updated");
+}
+
 export async function updateWaAiChannelsAction(formData: FormData) {
   const currentUser = await requireRole(["admin", "sales"]);
   const selected = formData.getAll("channels").filter((value): value is string => typeof value === "string");

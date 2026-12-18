@@ -40,9 +40,11 @@ export function normalizeWaIntent(value: string | null | undefined, message: str
     "STOCK_SIMPLE",
     "HOT_LEAD",
     "PAYMENT",
+    "PAYMENT_INFO",
     "NEGOTIATION",
     "COMPLAINT",
     "WARRANTY",
+    "WARRANTY_INFO",
     "REFUND",
     "ADMIN_REQUEST",
     "UNKNOWN"
@@ -53,7 +55,13 @@ export function normalizeWaIntent(value: string | null | undefined, message: str
 export function inferLeadScore(intent: WaAiIntent, explicit?: WaLeadScore): WaLeadScore {
   if (explicit) return explicit;
   if (intent === "HOT_LEAD") return "HOT";
-  if (intent === "CATALOG" || intent === "STOCK_SIMPLE" || intent === "NEGOTIATION") return "WARM";
+  if (
+    intent === "CATALOG" ||
+    intent === "STOCK_SIMPLE" ||
+    intent === "NEGOTIATION" ||
+    intent === "PAYMENT_INFO" ||
+    intent === "WARRANTY_INFO"
+  ) return "WARM";
   return "COLD";
 }
 
@@ -68,12 +76,14 @@ export function buildWaConversationSummary(input: {
   customer: WaCustomer;
   conversation: WaConversation;
   intent: WaAiIntent;
+  topic?: string;
   lastMessage: string;
 }) {
   return [
     `Customer ${input.customer.name || input.customer.phone}`,
     `policy ${input.customer.customerAiPolicy}`,
     `status ${input.conversation.status}`,
+    ...(input.topic ? [`topik ${input.topic}`] : []),
     `intent ${input.intent}`,
     `pesan terakhir: ${input.lastMessage.slice(0, 240)}`
   ].join(" / ");

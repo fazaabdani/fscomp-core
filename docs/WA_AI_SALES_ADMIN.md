@@ -309,3 +309,56 @@ Dua permintaan Faza dari sesi tes langsung yang sama (2026-08-04):
 2026-08-05, Faza mengganti total `ai_sales_persona_prompt` lewat dashboard `/wa-ai` jadi framework closing sales yang jauh lebih detail (tahapan baca posisi customer, teknik closing, cara menangani keberatan, dll) — ini murni perubahan data di database, tidak menyentuh kode sama sekali, jadi tidak ada PR terkait isi personanya. `defaultWaAiPersonaPrompt` di kode (`lib/wa-ai-catalog-reply.ts`) cuma fallback kalau setting DB kosong — sudah diselaraskan juga dengan instruksi gaya (emoji pembuka + list lengkap kalau diminta) tapi ini tidak berpengaruh ke behavior live milik Faza karena setting DB-nya sudah ada isi.
 
 Satu permintaan dari sesi yang sama masuk kode (bukan cuma persona), karena ini soal keselamatan transaksi bukan gaya bicara: **aturan wajib #7** di `hardSafetyPreamble` — setiap kali AI membahas unit tertentu (ditanyakan atau direkomendasikan), wajib sebutkan lokasinya sekarang (Kajen/Wiradesa, dari field `lokasi` di STOK_TERSEDIA yang sudah dikirim ke model). Alasan: kalau tidak disebutkan tiap kali, ada risiko nyata customer datang ke toko yang ternyata tidak ada unitnya. Sengaja dijadikan hardcoded (bukan ditambahkan ke persona yang bisa diedit/hilang admin) karena kelasnya sama dengan aturan wajib lain (jangan mengarang stok/harga, dst) — bukan preferensi gaya yang boleh berubah-ubah.
+
+## Tahap 15: Tahap 1 dari Analisis Bot (19 Des 2026) — Bot Tidak Mengunci, Info Toko, Pemilah Servis vs Beli
+
+Dasar: [ANALISIS_BOT_WA_2026-12-12.md](ANALISIS_BOT_WA_2026-12-12.md). Belum di-deploy dan belum ada migration (tidak ada kolom baru).
+
+**Salah baca kata (A3).** Semua pola di `inferWaAiIntent()` (`lib/wa-ai-policy.ts`) sekarang memakai batas kata. Sebelumnya "kurang lebih" dan "internetan" terbaca nego, "specs" terbaca minta admin ("cs"), "lagi" terbaca laptop lag, lalu percakapan terkunci ke admin.
+
+**Pertanyaan sebelum beli tidak lagi mengunci (A2).** Dua intent baru, keduanya dijawab bot (`safeIntents`):
+- `WARRANTY_INFO`: "garansinya berapa lama?". `WARRANTY` (klaim) hanya kalau ada kata klaim, atau garansi + masalah/riwayat beli ("kemarin", "rusak", "nota").
+- `PAYMENT_INFO`: "bisa transfer/COD/cicil?". `PAYMENT` (ke admin) hanya untuk niat bayar: rekening, "sudah transfer", "mau dp/booking".
+- Nego tetap ke admin (belum ada aturan nego dari Faza).
+
+**Bot diam setelah diserahkan (A1).** Pesan jembatan "saya teruskan ke admin" hanya dikirim sekali, saat pertama diserahkan (`handoverSendsBridgeMessage()`). Selama `WAITING_ADMIN`, setelah "Ambil Alih", dan untuk pelanggan VIP/Admin only, bot tidak membalas apa-apa.
+
+**Jam buka (A6/A7).** `defaultStoreOperationalHours`: Senin-Sabtu 09.00-17.00, Ahad libur (konfirmasi Faza 19 Des 2026). Di luar jam itu bot tetap menjawab dari katalog (bukan template saja), tapi diberi `STATUS_TOKO`: tidak menyuruh datang, menyebut jam buka, datang di luar jam harus janjian. Pesan jembatan ke admin ditambah catatan jam buka saat toko tutup.
+
+**Info Toko.** Setting `store_info` (diedit di `/wa-ai`, default `defaultWaAiStoreInfo`): jam, lokasi, garansi (hardware 3 minggu, software 3 bulan), bonus (tas + mouse), servis/rakit, cara bayar, kirim, nego. Baris "(belum diisi)" dijawab AI "dicek admin dulu". Aturan wajib #9: hanya menyebut yang tertulis di INFO_TOKO. **Alamat lengkap, cara bayar, kirim/COD, dan aturan nego masih kosong, perlu diisi Faza.**
+
+**Pemilah servis vs beli (nomor yang sama dipakai untuk keduanya).** `detectWaAiTopic()` / `resolveWaAiTopic()`:
+- Topik per pesan: `BELI`, `SERVIS`, `RAKIT`, atau `BELUM_JELAS` (campuran, mis. "laptop lama rusak, mau beli baru").
+- **Lengket:** pesan tanpa kata kunci ("berapa biayanya?", "lenovo ideapad 3") mengikuti topik sebelumnya, selama pesan sebelumnya < 12 jam. Topik disimpan di `payload.topic` event `WA_INCOMING_POLICY_DECISION` (tanpa kolom baru).
+- `SERVIS`/`RAKIT`: AI mode servis, **tanpa stok laptop** (tidak menawarkan unit), menanyakan tipe dan keluhan, tidak menyebut biaya, mengarahkan bawa ke toko sesuai jam. Pertama kali dijawab template `waAiGeneralServiceBridgeMessage()`.
+- `BELUM_JELAS`: AI diminta menanyakan satu kalimat "mau cari laptop atau servis?" sebelum menawarkan unit.
+- Telegram admin diberi label topik dan link `wa.me` ke pelanggan; topik servis selalu memberi tahu admin (maksimal sekali per jam per percakapan).
+- Dashboard `/wa-ai` menampilkan topik di kolom Status.
+
+**Test:** `npm run test:wa-ai` (26 tes, termasuk batas kata, garansi/bayar, jam buka, pesan jembatan sekali, topik lengket).
+
+**Belum dikerjakan (lihat analisis):** gabung gelembung chat, deteksi balasan admin dari HP, penyaringan stok per budget + tiga pilihan, ukuran layar/foto di data stok, ringkasan mingguan, aturan nego, nomor 0816660056 belum dipasang di `WA_CHANNEL_STORE_NUMBER`/`WA_CHANNEL_STORE_DEVICE` (butuh nilai `device` asli dari webhook Fonnte).
+
+## Tahap 16: Urutan 1 — Terima, Tunggu, Balas Sekali (19 Des 2026)
+
+Dasar: bagian H/I [ANALISIS_BOT_WA_2026-12-12.md](ANALISIS_BOT_WA_2026-12-12.md). **Butuh migration `202612190001_wa_reply_due` (kolom `WaConversation.replyDueAt`) SEBELUM kode ini jalan** (semua query WaConversation memilih kolom itu; tanpa migration webhook dan dashboard error). Migration aditif dan idempotent.
+
+**Sebelum:** webhook menunggu semua proses (termasuk AI sampai 15 dtk), tiap gelembung chat dibalas sendiri-sendiri.
+
+**Sekarang, dua tahap (`lib/wa-ai-orchestrator.ts`):**
+1. `receiveWaIncomingMessage()`: cek saklar/nomor/duplikat/rate limit, simpan pesan, set `replyDueAt = sekarang + jeda`. Tiap gelembung baru menggeser `replyDueAt`. Webhook langsung menjawab Fonnte, lalu `scheduleWaReply()` memasang timer.
+2. `processWaConversationReply()`: klaim atomik (hanya satu proses yang menang; "sewa" 2 menit), gabung semua gelembung yang belum dijawab (`collectPendingInbound`), jalankan keputusan kebijakan, susun balasan, kirim lewat Fonnte, lalu kosongkan `replyDueAt`.
+
+**Jeda (`replyDelayMs`):** standar 15 dtk. Pertanyaan utuh (berakhiran "?" atau >= 40 huruf) 9 dtk; potongan pendek (<= 12 huruf, mis. "kak") 22,5 dtk. Diatur lewat setting `reply_debounce_seconds` di `WaAiSetting` (0-60; 0 = langsung). Belum ada tampilan di dashboard.
+
+**Pengaman:**
+- `/api/wa/sweep` (POST, header `x-api-key: CORE_INTEGRATION_TOKEN`) memproses balasan yang lewat jatuh tempo tapi belum terkirim (server restart saat menunggu, atau proses mati di tengah). Pasang Coolify Scheduled Task tiap menit: `curl -s -X POST -H "x-api-key: $CORE_INTEGRATION_TOKEN" https://core.fscomp.id/api/wa/sweep`. Tanpa itu, sapuan kecil tetap jalan tiap ada pesan masuk baru, tapi pesan terakhir sebelum restart bisa menunggu sampai ada pesan berikutnya.
+- Admin sudah membalas lewat dashboard saat bot menunggu: bot tidak menimpali (`nothing_pending`).
+- Saklar AI dimatikan saat bot menunggu: tidak membalas.
+- Pelanggan menulis lagi saat AI menyusun jawaban: jawaban basi dibuang (event `WA_REPLY_SUPERSEDED`), semua gelembung diproses ulang bersama. Hanya untuk jawaban AI; pesan jembatan ke admin tetap dikirim.
+- Error saat memproses: dicatat di event `WA_REPLY_PROCESS_FAILED`, tidak diulang terus-menerus.
+- Jalur n8n lama (`processWaIncomingMessage`) tetap sinkron tanpa jeda dan mengembalikan balasan ke pemanggil.
+
+**Pengujian:** `npm run test:wa-ai` (29 tes, logika murni) + uji integrasi 8 skenario di database Postgres sementara (3 gelembung dibalas sekali, sapuan, dua pemroses serentak, belum jatuh tempo, admin sudah membalas, jalur n8n, serah ke admin sekali lalu diam, saklar mati). Semua lulus. **Belum teruji:** pemanggilan OpenAI/Fonnte sungguhan (stok di database uji kosong, Fonnte ditiru) dan skenario "pelanggan menulis saat AI menyusun jawaban".
+
+**Pasca-deploy, cek:** (1) jalankan migration lebih dulu; (2) kirim 3 pesan beruntun ke nomor uji, harus satu balasan; (3) lihat `rawPayload` pesan masuk dari iklan Meta di tabel `WaMessage` untuk mengetahui apakah Fonnte menyertakan data sumber iklan (dipakai untuk label sumber lead).

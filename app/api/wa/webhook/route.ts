@@ -1,8 +1,7 @@
 import { NextResponse } from "next/server";
 import { forbidden, hasFonnteWebhookAccess } from "@/lib/api-auth";
-import { parseFonnteInboundWebhook, resolveWaChannelFromDevice, sendFonnteMessage } from "@/lib/fonnte-client";
-import { prisma } from "@/lib/prisma";
-import { processWaIncomingMessage } from "@/lib/wa-ai-orchestrator";
+import { parseFonnteInboundWebhook, resolveWaChannelFromDevice } from "@/lib/fonnte-client";
+import { processDueWaReplies, receiveWaIncomingMessage, scheduleWaReply } from "@/lib/wa-ai-orchestrator";
 
 export const dynamic = "force-dynamic";
 
@@ -10,6 +9,10 @@ export const dynamic = "force-dynamic";
  * Endpoint langsung dari Fonnte, tanpa lewat n8n. URL webhook yang didaftarkan ke Fonnte
  * harus pakai query param ?key=<FONNTE_WEBHOOK_SECRET> karena Fonnte tidak kirim header
  * verifikasi apa pun untuk webhook masuk.
+ *
+ * Webhook hanya MENERIMA pesan dan menjadwalkan balasan; balasan dikirim beberapa detik
+ * kemudian (gabung gelembung chat) oleh scheduleWaReply, dengan sapuan /api/wa/sweep sebagai
+ * cadangan bila server restart di tengah penantian.
  */
 export async function POST(request: Request) {
   if (!hasFonnteWebhookAccess(request)) return forbidden();
@@ -32,7 +35,7 @@ export async function POST(request: Request) {
 
   const channel = resolveWaChannelFromDevice(parsed.device);
 
-  const result = await processWaIncomingMessage({
+  const received = await receiveWaIncomingMessage({
     phone: parsed.phone,
     message: parsed.message,
     customerName: parsed.customerName,
@@ -40,18 +43,12 @@ export async function POST(request: Request) {
     raw: body
   });
 
-  if (result.ok && !result.skipped && result.draftReply) {
-    const sent = await sendFonnteMessage({ target: parsed.phone, message: result.draftReply });
-    await prisma.waAiEventLog.create({
-      data: {
-        conversationId: result.conversationId,
-        eventType: "DIRECT_REPLY_SENT",
-        status: sent ? "SENT" : "FAILED",
-        reason: sent ? null : "fonnte_send_failed"
-      }
-    });
-    return NextResponse.json({ ...result, delivered: sent });
-  }
+  if (received.skipped) return NextResponse.json(received);
 
-  return NextResponse.json(result);
+  scheduleWaReply(received.conversationId, received.replyInMs);
+
+  // Pengaman: balasan lain yang sudah lewat jatuh tempo (mis. server sempat restart) ikut diproses.
+  void processDueWaReplies({ limit: 3 }).catch((error) => console.error("[wa-ai] sapuan oportunistik gagal", error));
+
+  return NextResponse.json({ ok: true, queued: true, conversationId: received.conversationId, replyInMs: received.replyInMs });
 }

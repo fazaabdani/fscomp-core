@@ -7,8 +7,17 @@ export type WaAiTelegramNotification = {
   leadScore: WaLeadScore;
   riskLevel: WaRiskLevel;
   intent: WaAiIntent | string;
+  /** BELI / SERVIS / RAKIT / BELUM_JELAS: supaya admin langsung tahu ini jual-beli atau servis. */
+  topic?: string;
   lastMessage: string;
   summary: string;
+};
+
+const topicLabels: Record<string, string> = {
+  BELI: "BELI LAPTOP",
+  SERVIS: "SERVIS",
+  RAKIT: "RAKIT PC",
+  BELUM_JELAS: "BELUM JELAS (beli atau servis)"
 };
 
 const telegramAllowedEvents = new Set([
@@ -36,10 +45,11 @@ export function waAiTelegramDedupeKey(input: {
 
 export function formatWaAiTelegramMessage(input: WaAiTelegramNotification) {
   return [
-    "[FS Comp AI] Butuh Admin",
+    input.topic ? `[FS Comp AI] Butuh Admin - ${topicLabels[input.topic] ?? input.topic}` : "[FS Comp AI] Butuh Admin",
     "",
     `Nama      : ${input.customerName || "-"}`,
     `No WA     : ${input.phone}`,
+    `Chat      : https://wa.me/${input.phone.replace(/[^\d]/g, "")}`,
     `Lead      : ${input.leadScore}`,
     `Risk      : ${input.riskLevel}`,
     `Intent    : ${input.intent}`,

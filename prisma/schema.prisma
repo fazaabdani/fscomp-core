@@ -524,6 +524,10 @@ model WaConversation {
   lastAiResponseAt      DateTime?
   aiTakeoverAllowed     Boolean              @default(true)
   followupPassiveSentAt DateTime?
+  /// Kapan bot boleh membalas pesan masuk terakhir (jeda gabung gelembung chat). null = tidak ada
+  /// balasan menunggu. Saat diproses diisi "sewa" 2 menit supaya proses yang mati di tengah jalan
+  /// diulang oleh sapuan, lalu dikosongkan lagi setelah selesai.
+  replyDueAt            DateTime?
   createdAt             DateTime             @default(now())
   updatedAt             DateTime             @updatedAt
 
@@ -536,6 +540,7 @@ model WaConversation {
   @@index([phone, updatedAt])
   @@index([leadScore, riskLevel])
   @@index([customerId, updatedAt])
+  @@index([replyDueAt])
 }
 
 model WaMessage {

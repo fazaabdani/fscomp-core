@@ -3,7 +3,7 @@ import type { WaConversationStatus, WaCustomerAiPolicy, WaLeadScore, WaRiskLevel
 import { prisma } from "@/lib/prisma";
 import { requireRole } from "@/lib/session";
 import { formatDateWib } from "@/lib/inventory";
-import { defaultWaAiPersonaPrompt } from "@/lib/wa-ai-catalog-reply";
+import { defaultWaAiPersonaPrompt, defaultWaAiStoreInfo } from "@/lib/wa-ai-catalog-reply";
 import { waChannelIds, waChannelLabels, type WaChannelId } from "@/lib/wa-ai-channels";
 import { defaultWaFollowUpHours, isConversationDueForFollowUp, type WaFollowUpMode } from "@/lib/wa-ai-followup";
 import { FlashNotice } from "../FlashNotice";
@@ -14,6 +14,7 @@ import {
   updateWaAiChannelsAction,
   updateWaAiEnabledAction,
   updateWaAiPersonaAction,
+  updateWaAiStoreInfoAction,
   updateWaConversationAction,
   updateWaCustomerPolicyAction,
   updateWaFollowUpSettingsAction
@@ -49,15 +50,25 @@ const intentLabels: Record<string, string> = {
   ADDRESS: "Tanya alamat",
   HOURS: "Tanya jam buka",
   GENERAL_SERVICE: "Tanya servis",
+  TROUBLESHOOTING: "Keluhan teknis",
   STOCK_SIMPLE: "Tanya stok",
   HOT_LEAD: "Mau ambil/deal",
-  PAYMENT: "Bahas pembayaran",
+  PAYMENT: "Mau bayar/booking",
+  PAYMENT_INFO: "Tanya cara bayar",
   NEGOTIATION: "Nego harga",
   COMPLAINT: "Komplain",
   WARRANTY: "Klaim garansi",
+  WARRANTY_INFO: "Tanya garansi",
   REFUND: "Minta refund",
   ADMIN_REQUEST: "Minta admin",
   UNKNOWN: "Belum jelas arahnya"
+};
+
+const topicLabels: Record<string, string> = {
+  BELI: "Beli laptop",
+  SERVIS: "Servis",
+  RAKIT: "Rakit PC",
+  BELUM_JELAS: "Belum jelas"
 };
 
 const statuses: WaConversationStatus[] = ["OPEN", "PENDING_ADMIN", "WAITING_ADMIN", "CLOSED", "DEAL", "LOST", "ARCHIVED"];
@@ -89,7 +100,7 @@ export default async function WaAiPage({ searchParams }: { searchParams?: { erro
         },
         events: {
           orderBy: { createdAt: "desc" },
-          take: 2
+          take: 6
         },
         telegramNotifications: {
           orderBy: { createdAt: "desc" },
@@ -118,6 +129,8 @@ export default async function WaAiPage({ searchParams }: { searchParams?: { erro
             ? "Policy pelanggan berhasil diperbarui."
             : searchParams?.success === "persona-updated"
               ? "Gaya bicara AI berhasil disimpan."
+              : searchParams?.success === "store-info-updated"
+                ? "Info toko berhasil disimpan."
               : searchParams?.success === "channels-updated"
                 ? "Nomor WA aktif berhasil diperbarui."
                 : searchParams?.success === "ai-enabled"
@@ -143,6 +156,10 @@ export default async function WaAiPage({ searchParams }: { searchParams?: { erro
 
   const personaSetting = settings.find((setting) => setting.key === "ai_sales_persona_prompt");
   const currentPersona = typeof personaSetting?.value === "string" ? personaSetting.value : defaultWaAiPersonaPrompt;
+
+  const storeInfoSetting = settings.find((setting) => setting.key === "store_info");
+  const currentStoreInfo =
+    typeof storeInfoSetting?.value === "string" && storeInfoSetting.value.trim() ? storeInfoSetting.value : defaultWaAiStoreInfo;
 
   const channelsSetting = settings.find((setting) => setting.key === "active_wa_channels");
   const activeChannels = new Set(
@@ -213,6 +230,23 @@ export default async function WaAiPage({ searchParams }: { searchParams?: { erro
             <p className="waAiHint">Aturan wajib (dilarang mengarang harga/stok/garansi) tetap terkunci di kode, tidak ikut berubah dari sini.</p>
             <div className="buttonRow noMargin">
               <button className="secondaryButton compactButton" type="submit">Simpan persona</button>
+            </div>
+          </form>
+
+          <form action={updateWaAiStoreInfoAction} className="formGrid panelSubsection">
+            <label htmlFor="storeInfo">Info Toko (yang boleh disebut AI)</label>
+            <textarea
+              key={currentStoreInfo}
+              id="storeInfo"
+              name="storeInfo"
+              defaultValue={currentStoreInfo}
+              rows={10}
+              maxLength={20000}
+              className="waAiPersonaTextarea"
+            />
+            <p className="waAiHint">Jam buka, alamat, garansi, bonus, cara bayar, aturan nego. Yang tertulis &quot;(belum diisi)&quot; akan dijawab AI &quot;dicek admin dulu&quot;. Isi supaya AI bisa menjawab sendiri.</p>
+            <div className="buttonRow noMargin">
+              <button className="secondaryButton compactButton" type="submit">Simpan info toko</button>
             </div>
           </form>
 
@@ -327,6 +361,9 @@ export default async function WaAiPage({ searchParams }: { searchParams?: { erro
                 {conversations.map((conversation) => {
                   const latestMessage = conversation.messages[0];
                   const latestEvent = conversation.events[0];
+                  const decisionEvent = conversation.events.find((event) => event.eventType === "WA_INCOMING_POLICY_DECISION");
+                  const topicValue = (decisionEvent?.payload as { topic?: unknown } | null)?.topic;
+                  const topicLabel = typeof topicValue === "string" ? topicLabels[topicValue] : undefined;
                   const latestTelegram = conversation.telegramNotifications[0];
                   const needsFollowUp = isConversationDueForFollowUp({
                     status: conversation.status,
@@ -345,6 +382,7 @@ export default async function WaAiPage({ searchParams }: { searchParams?: { erro
                       </td>
                       <td>
                         <span className={`statusPill ${statusTone(conversation.status)}`}>{statusLabels[conversation.status]}</span><br />
+                        {topicLabel ? <><strong>{topicLabel}</strong><br /></> : null}
                         <small>{conversation.intent ? intentLabels[conversation.intent] ?? conversation.intent : "Belum ada pesan"}</small>
                       </td>
                       <td>
@@ -352,7 +390,7 @@ export default async function WaAiPage({ searchParams }: { searchParams?: { erro
                         <small>{conversation.aiTakeoverAllowed ? "AI boleh takeover" : "AI tahan dulu"}</small>
                       </td>
                       <td>
-                        <strong>{latestMessage?.senderName || "Customer"}</strong><br />
+                        <strong>{latestMessage?.senderName || (latestMessage?.direction === "INBOUND" || !latestMessage ? "Customer" : "Bot")}</strong><br />
                         <small>{latestMessage?.body || "Belum ada pesan"}</small>
                       </td>
                       <td>

@@ -1,4 +1,5 @@
 import type { SaleLocation } from "@prisma/client";
+import { storeHoursText } from "./wa-ai-policy";
 
 export function waAiBridgeMessage(input: { locationQuestion?: boolean } = {}) {
   return [
@@ -8,24 +9,40 @@ export function waAiBridgeMessage(input: { locationQuestion?: boolean } = {}) {
   ].filter(Boolean).join("\n");
 }
 
-export function waAiBookingBridgeMessage() {
-  return "Siap nggih, saya bantu teruskan ke admin untuk cek stok fisiknya. Untuk proses booking/pembayaran nanti admin yang bantu langsung agar lebih aman.";
+/** Tambahan kalimat kalau pesan masuk saat toko tutup: jujur soal kapan admin bisa membalas. */
+function closedNote(closed: boolean | undefined) {
+  return closed
+    ? `\n\nToko kami buka ${storeHoursText}. Admin akan membalas saat jam buka, atau bisa janjian dulu kalau mau datang di luar jam itu.`
+    : "";
+}
+
+export function waAiBookingBridgeMessage(input: { closed?: boolean } = {}) {
+  return (
+    "Siap nggih, saya bantu teruskan ke admin untuk cek stok fisiknya. Untuk proses booking/pembayaran nanti admin yang bantu langsung agar lebih aman." +
+    closedNote(input.closed)
+  );
 }
 
 export function waAiOutsideHoursMessage() {
-  return "Siap nggih, saya bantu cekkan dari katalog dulu.\n\nUntuk proses ambil, booking, atau validasi stok fisik, admin akan bantu saat jam operasional. Mau saya pilihkan opsi yang paling cocok dulu?";
+  return `Siap nggih Kak, saya bantu cekkan dari katalog dulu.\n\nToko kami buka ${storeHoursText}. Kalau mau datang di luar jam itu bisa janjian dulu dengan admin. Boleh tahu kebutuhannya buat apa dan kira-kira budgetnya berapa?`;
 }
 
 export function waAiCatalogErrorMessage() {
   return "Mohon maaf nggih, data katalog sedang belum bisa saya cek dengan aman. Saya teruskan ke admin supaya tidak salah info stok atau harga.";
 }
 
-export function waAiAdminRequiredMessage() {
-  return "Siap nggih, untuk bagian ini saya teruskan ke admin agar dibantu langsung dan datanya aman.";
+export function waAiAdminRequiredMessage(input: { closed?: boolean } = {}) {
+  return (
+    "Siap nggih, untuk bagian ini saya teruskan ke admin agar dibantu langsung dan datanya aman." +
+    closedNote(input.closed)
+  );
 }
 
-export function waAiGeneralServiceBridgeMessage() {
-  return "Bisa kak, kami terima servis/reparasi laptop & PC. Untuk cek kondisi unit dan estimasi biaya, admin kami bantu langsung ya, mohon ditunggu sebentar.";
+export function waAiGeneralServiceBridgeMessage(input: { closed?: boolean } = {}) {
+  if (input.closed) {
+    return `Bisa kak, kami terima servis/reparasi laptop & PC. Toko kami buka ${storeHoursText}, admin akan bantu cek kondisi unit dan estimasi biayanya saat jam buka ya. Kalau mau datang di luar jam itu bisa janjian dulu. Sambil menunggu, boleh info tipe laptopnya dan keluhannya apa?`;
+  }
+  return "Bisa kak, kami terima servis/reparasi laptop & PC. Untuk cek kondisi unit dan estimasi biaya, admin kami bantu langsung ya, mohon ditunggu sebentar. Sambil menunggu, boleh info tipe laptopnya dan keluhannya apa?";
 }
 
 export function formatWaLocation(location: SaleLocation | string) {

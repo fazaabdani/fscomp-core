@@ -1,5 +1,28 @@
 import { prisma } from "./prisma";
 import { getSafeWaCatalogUnits, type WaAiCatalogUnit } from "./wa-ai-catalog";
+import { isStoreOpenNow, storeHoursText, type WaAiTopic } from "./wa-ai-policy";
+
+/**
+ * Info toko yang boleh disebut AI. Bisa diedit dari /wa-ai (setting `store_info`), ini cuma isi awal.
+ * Baris bertanda "(belum diisi)" sengaja jujur: AI diminta bilang "dicek admin" untuk hal yang
+ * tidak tertulis di sini, bukan menebak.
+ */
+export const defaultWaAiStoreInfo = [
+  `JAM BUKA: ${storeHoursText}. Di luar jam itu toko tutup, kecuali sudah janjian dengan admin.`,
+  "LOKASI: ada dua toko, Wiradesa dan Kajen. Lokasi tiap unit tertera di daftar stok. Alamat lengkap: (belum diisi, bilang admin yang kirim lokasinya).",
+  "GARANSI: semua laptop bergaransi toko, tertulis di nota: hardware 3 minggu, software 3 bulan.",
+  "BONUS: tas dan mouse untuk pembelian laptop.",
+  "SERVIS & RAKIT PC: kami terima servis/reparasi laptop dan PC serta rakit PC. Biaya dicek setelah unit diperiksa, jangan sebut angka.",
+  "CARA BAYAR: (belum diisi, bilang admin yang konfirmasi).",
+  "KIRIM / COD: (belum diisi, bilang admin yang konfirmasi).",
+  "NEGO: (belum diisi, harga tidak boleh dijanjikan turun, bilang admin yang menentukan)."
+].join("\n");
+
+export async function getWaAiStoreInfo(): Promise<string> {
+  const setting = await prisma.waAiSetting.findUnique({ where: { key: "store_info" } });
+  if (setting && typeof setting.value === "string" && setting.value.trim()) return setting.value;
+  return defaultWaAiStoreInfo;
+}
 
 export const defaultWaAiPersonaPrompt =
   "Kamu adalah admin sales FS Comp yang ramah, santai, dan sigap. Tanya kebutuhan dan budget dulu kalau belum jelas dari histori chat. " +
@@ -19,7 +42,23 @@ const hardSafetyPreamble = [
   "5. Field recommendedUnitIds pada output HARUS berisi id yang benar-benar ada di STOK_TERSEDIA (boleh kosong kalau tidak merekomendasikan unit tertentu, misalnya saat masih menanyakan kebutuhan customer).",
   "6. Kalau customer menyebutkan gejala/keluhan teknis pada unit (misalnya rusak, error, lemot, mati sendiri, nge-hang), boleh kasih insight kemungkinan penyebab secara umum, tapi WAJIB tutup dengan mengarahkan bawa unit ke toko (Kajen/Wiradesa) untuk pengecekan fisik memastikan penyebab pastinya — jangan pernah mendiagnosis pasti atau menjanjikan hasil servis/garansi tanpa cek langsung.",
   "7. Setiap kali membahas unit tertentu (customer bertanya soal unit itu atau kamu merekomendasikannya), WAJIB sebutkan lokasi unit tersebut sekarang (field lokasi di STOK_TERSEDIA, Kajen atau Wiradesa) — supaya customer tidak salah datang ke toko yang ternyata tidak ada unitnya.",
-  "8. Kalau customer tanya kondisi kesehatan baterai atau SSD unit tertentu, sampaikan apa adanya dari field kesehatanBaterai/kesehatanSsd (dalam persen) di STOK_TERSEDIA. Kalau nilainya kosong/null, sampaikan datanya belum tercatat dan perlu dicek admin — jangan mengarang angka."
+  "8. Kalau customer tanya kondisi kesehatan baterai atau SSD unit tertentu, sampaikan apa adanya dari field kesehatanBaterai/kesehatanSsd (dalam persen) di STOK_TERSEDIA. Kalau nilainya kosong/null, sampaikan datanya belum tercatat dan perlu dicek admin — jangan mengarang angka.",
+  "9. Untuk jam buka, lokasi, garansi, bonus, cara bayar, kirim, nego, dan biaya servis, hanya boleh menyebut yang tertulis di INFO_TOKO. Kalau tidak tertulis atau tertulis (belum diisi), katakan akan dicek admin. Jangan mengarang dan jangan menjanjikan potongan harga.",
+  "10. Ikuti STATUS_TOKO. Kalau toko tutup, tetap bantu menjawab, tapi jangan menyuruh datang atau menjanjikan admin membalas sekarang; sebut jam buka, dan kalau mau datang di luar jam itu harus janjian dulu dengan admin."
+].join("\n");
+
+const servicePreamble = [
+  "TOPIK PERCAKAPAN INI: SERVIS / REPARASI / RAKIT PC, BUKAN jual beli laptop.",
+  "- Jangan menawarkan, merekomendasikan, atau menyebut unit laptop apa pun. Tidak ada STOK_TERSEDIA untuk topik ini.",
+  "- Tanyakan dengan santai satu hal yang paling dibutuhkan lebih dulu: tipe laptop/PC dan keluhannya (apa yang terjadi, sejak kapan).",
+  "- Boleh memberi gambaran kemungkinan penyebab secara umum, tapi jangan mendiagnosis pasti dan jangan menyebut biaya atau lama pengerjaan. Biaya dicek setelah unit diperiksa teknisi.",
+  "- Arahkan agar unit dibawa ke toko (Wiradesa/Kajen) untuk dicek, sesuai STATUS_TOKO. Untuk rakit PC, tanyakan kebutuhan dan budget lalu bilang admin yang menyusun spesifikasinya."
+].join("\n");
+
+const undecidedTopicPreamble = [
+  "TOPIK PERCAKAPAN INI BELUM JELAS: apakah pelanggan mau BELI laptop atau SERVIS/rakit PC.",
+  "- Kalau dari percakapan masih belum bisa dipastikan, tanyakan itu dulu dalam satu kalimat ramah (mis. 'Kakak mau cari laptop, atau mau servis laptop yang sudah ada?') dan jangan menawarkan unit dulu.",
+  "- Kalau dari percakapan sudah jelas salah satunya, lanjutkan sesuai topik itu."
 ].join("\n");
 
 function buildGreetingInstruction(preferredGreeting?: string | null) {
@@ -60,7 +99,7 @@ export type WaAiCatalogReplyResult = {
   candidateUnits: WaAiCatalogUnit[];
 };
 
-function buildUserContent(units: WaAiCatalogUnit[], messages: WaAiCatalogReplyMessage[]) {
+function buildUserContent(units: WaAiCatalogUnit[], messages: WaAiCatalogReplyMessage[], serviceMode = false) {
   const transcript = messages
     .slice(-10)
     .map((message) => `${message.direction === "INBOUND" ? "Customer" : "Admin/AI"}: ${message.body}`)
@@ -82,8 +121,8 @@ function buildUserContent(units: WaAiCatalogUnit[], messages: WaAiCatalogReplyMe
   );
 
   return [
-    `STOK_TERSEDIA (JSON, ${units.length} unit):`,
-    catalogJson,
+    serviceMode ? "STOK_TERSEDIA: (tidak dipakai untuk topik servis)" : `STOK_TERSEDIA (JSON, ${units.length} unit):`,
+    serviceMode ? "" : catalogJson,
     "",
     "PERCAKAPAN TERAKHIR:",
     transcript || "(belum ada histori, ini pesan pertama)"
@@ -94,26 +133,51 @@ export async function generateWaAiCatalogReply(input: {
   messages: WaAiCatalogReplyMessage[];
   publicUrl?: string;
   preferredGreeting?: string | null;
+  /** Topik percakapan (BELI/SERVIS/RAKIT/BELUM_JELAS). Servis & rakit tidak memakai stok laptop sama sekali. */
+  topic?: WaAiTopic;
+  now?: Date;
 }): Promise<WaAiCatalogReplyResult | null> {
   const apiKey = process.env.OPENAI_API_KEY;
   const model = process.env.OPENAI_MODEL;
   if (!apiKey || !model) return null;
 
-  const catalog = await getSafeWaCatalogUnits({ limit: 30, publicUrl: input.publicUrl });
-  if (!catalog.ok) return null;
+  const serviceMode = input.topic === "SERVIS" || input.topic === "RAKIT";
 
-  if (catalog.units.length === 0) {
-    return {
-      reply: "Mohon maaf nggih, stok laptop ready saat ini sedang kosong/masih proses QC. Boleh saya catat kebutuhannya dulu, nanti admin infokan begitu unit yang cocok masuk?",
-      recommendedUnitIds: [],
-      candidateUnits: []
-    };
+  let units: WaAiCatalogUnit[] = [];
+  if (!serviceMode) {
+    const catalog = await getSafeWaCatalogUnits({ limit: 30, publicUrl: input.publicUrl });
+    if (!catalog.ok) return null;
+    units = catalog.units;
+
+    if (units.length === 0) {
+      return {
+        reply: "Mohon maaf nggih, stok laptop ready saat ini sedang kosong/masih proses QC. Boleh saya catat kebutuhannya dulu, nanti admin infokan begitu unit yang cocok masuk?",
+        recommendedUnitIds: [],
+        candidateUnits: []
+      };
+    }
   }
 
-  const persona = await getWaAiPersonaPrompt();
+  const [persona, storeInfo] = await Promise.all([getWaAiPersonaPrompt(), getWaAiStoreInfo()]);
   const greetingInstruction = buildGreetingInstruction(input.preferredGreeting);
-  const systemPrompt = `${hardSafetyPreamble}\n\nSAPAAN:\n${greetingInstruction}\n\nGAYA BICARA (boleh diatur admin toko):\n${persona}`;
-  const userContent = buildUserContent(catalog.units, input.messages);
+  const storeOpen = isStoreOpenNow(input.now ?? new Date());
+  const storeStatus = storeOpen
+    ? `Toko sedang BUKA (${storeHoursText}).`
+    : `Toko sedang TUTUP (buka ${storeHoursText}). Di luar jam itu hanya bisa datang kalau janjian dulu dengan admin.`;
+  const topicBlock = serviceMode
+    ? servicePreamble
+    : input.topic === "BELUM_JELAS"
+      ? undecidedTopicPreamble
+      : "TOPIK PERCAKAPAN INI: BELI LAPTOP.";
+  const systemPrompt = [
+    hardSafetyPreamble,
+    `STATUS_TOKO:\n${storeStatus}`,
+    `INFO_TOKO:\n${storeInfo}`,
+    topicBlock,
+    `SAPAAN:\n${greetingInstruction}`,
+    `GAYA BICARA (boleh diatur admin toko):\n${persona}`
+  ].join("\n\n");
+  const userContent = buildUserContent(units, input.messages, serviceMode);
 
   const controller = new AbortController();
   const timeout = setTimeout(() => controller.abort(), 15000);
@@ -146,12 +210,12 @@ export async function generateWaAiCatalogReply(input: {
     const parsed = JSON.parse(content) as { reply?: unknown; recommendedUnitIds?: unknown };
     if (typeof parsed.reply !== "string" || !parsed.reply.trim()) return null;
 
-    const candidateIds = new Set(catalog.units.map((unit) => unit.id));
+    const candidateIds = new Set(units.map((unit) => unit.id));
     const recommendedUnitIds = Array.isArray(parsed.recommendedUnitIds)
       ? parsed.recommendedUnitIds.filter((id): id is string => typeof id === "string" && candidateIds.has(id))
       : [];
 
-    return { reply: parsed.reply, recommendedUnitIds, candidateUnits: catalog.units };
+    return { reply: parsed.reply, recommendedUnitIds, candidateUnits: units };
   } catch {
     return null;
   } finally {
