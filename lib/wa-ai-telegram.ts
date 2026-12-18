@@ -9,6 +9,12 @@ export type WaAiTelegramNotification = {
   intent: WaAiIntent | string;
   /** BELI / SERVIS / RAKIT / BELUM_JELAS: supaya admin langsung tahu ini jual-beli atau servis. */
   topic?: string;
+  /** Ringkasan kebutuhan dari profil pelanggan, mis. "budget maksimal Rp4 jt · kuliah". */
+  needs?: string;
+  /** Asal chat, sudah berupa label ("Iklan Meta"). */
+  leadSource?: string;
+  /** Jumlah transaksi sebelumnya bila pelanggan lama. */
+  returningPurchases?: number;
   lastMessage: string;
   summary: string;
 };
@@ -50,6 +56,9 @@ export function formatWaAiTelegramMessage(input: WaAiTelegramNotification) {
     `Nama      : ${input.customerName || "-"}`,
     `No WA     : ${input.phone}`,
     `Chat      : https://wa.me/${input.phone.replace(/[^\d]/g, "")}`,
+    ...(input.returningPurchases ? [`Pelanggan  : lama (${input.returningPurchases}x beli)`] : []),
+    ...(input.leadSource ? [`Sumber    : ${input.leadSource}`] : []),
+    ...(input.needs ? [`Kebutuhan : ${input.needs}`] : []),
     `Lead      : ${input.leadScore}`,
     `Risk      : ${input.riskLevel}`,
     `Intent    : ${input.intent}`,

@@ -501,6 +501,13 @@ model WaCustomer {
   lastDealAt        DateTime?
   notes             String?
   preferredGreeting String?
+  /// Kebutuhan yang dipelajari dari chat (budget, pemakaian, merek, unit yang sudah ditawarkan, keberatan).
+  /// Bentuknya di lib/wa-ai-profile.ts. Dipakai bot supaya tidak menanyakan hal yang sama dua kali.
+  profile           Json?
+  /// Asal chat pertama (kosakata sama dengan Sale.leadSource: IKLAN_META, KATALOG, INSTAGRAM, ...).
+  /// Tidak pernah ditimpa setelah terisi; null = belum diketahui.
+  leadSource        String?
+  leadSourceNote    String?
   createdAt         DateTime           @default(now())
   updatedAt         DateTime           @updatedAt
 
@@ -508,6 +515,7 @@ model WaCustomer {
 
   @@index([customerAiPolicy])
   @@index([isKnownCustomer, updatedAt])
+  @@index([leadSource])
 }
 
 model WaConversation {

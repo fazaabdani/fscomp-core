@@ -23,6 +23,18 @@ import {
 } from "./wa-ai-policy";
 import { sendFonnteMessage } from "./fonnte-client";
 import {
+  addOfferedUnits,
+  describeProfileForAi,
+  detectLeadSource,
+  extractProfileSignals,
+  mergeProfile,
+  parseLeadSourceRules,
+  parseProfile,
+  profileSummaryLine,
+  waLeadSourceLabels,
+  type WaCustomerProfile
+} from "./wa-ai-profile";
+import {
   waAiAdminRequiredMessage,
   waAiBookingBridgeMessage,
   waAiCatalogErrorMessage,
@@ -109,6 +121,8 @@ async function readPreviousTopic(
   return topicValues.find((value) => value === topic) ?? null;
 }
 
+type DraftResult = { text: string; offeredUnitIds: string[] };
+
 async function responseDraft(input: {
   action: string;
   reason: string;
@@ -119,22 +133,25 @@ async function responseDraft(input: {
   topic: WaAiTopic;
   previousTopic: WaAiTopic | null;
   storeOpen: boolean;
-}) {
+  profileText?: string;
+  offeredUnitIds?: string[];
+}): Promise<DraftResult> {
   const closed = !input.storeOpen;
+  const plain = (text: string): DraftResult => ({ text, offeredUnitIds: [] });
 
-  if (input.action === "BLOCK_AI") return "";
+  if (input.action === "BLOCK_AI") return plain("");
 
   // Pesan jembatan hanya sekali. Setelah di tangan admin, bot diam.
   if (input.action === "HANDOVER_ADMIN") {
-    return handoverSendsBridgeMessage(input.reason) ? waAiAdminRequiredMessage({ closed }) : "";
+    return plain(handoverSendsBridgeMessage(input.reason) ? waAiAdminRequiredMessage({ closed }) : "");
   }
-  if (input.action === "BRIDGE_AND_HANDOVER") return waAiBookingBridgeMessage({ closed });
-  if (input.reason === "catalog_error") return waAiCatalogErrorMessage();
+  if (input.action === "BRIDGE_AND_HANDOVER") return plain(waAiBookingBridgeMessage({ closed }));
+  if (input.reason === "catalog_error") return plain(waAiCatalogErrorMessage());
 
   // Pertama kali pelanggan bilang servis: template tetap. Setelahnya (biaya? tipe? keluhan?)
   // dijawab AI mode servis, bukan ditawari laptop.
   if (input.intent === "GENERAL_SERVICE" && !isServiceTopic(input.previousTopic)) {
-    return waAiGeneralServiceBridgeMessage({ closed });
+    return plain(waAiGeneralServiceBridgeMessage({ closed }));
   }
 
   const serviceMode = isServiceTopic(input.topic);
@@ -142,14 +159,16 @@ async function responseDraft(input: {
     const generated = await generateWaAiCatalogReply({
       messages: input.recentMessages,
       preferredGreeting: input.preferredGreeting,
-      topic: input.topic
+      topic: input.topic,
+      profileText: input.profileText,
+      offeredUnitIds: input.offeredUnitIds
     });
-    if (generated) return generated.reply;
-    if (serviceMode) return waAiGeneralServiceBridgeMessage({ closed });
-    return closed ? waAiOutsideHoursMessage() : waAiCatalogErrorMessage();
+    if (generated) return { text: generated.reply, offeredUnitIds: generated.recommendedUnitIds };
+    if (serviceMode) return plain(waAiGeneralServiceBridgeMessage({ closed }));
+    return plain(closed ? waAiOutsideHoursMessage() : waAiCatalogErrorMessage());
   }
 
-  return "";
+  return plain("");
 }
 
 function telegramEventType(input: {
@@ -182,6 +201,24 @@ async function isWaAiEnabled(): Promise<boolean> {
 
 
 const REPLY_LEASE_MS = 2 * 60_000;
+
+async function getLeadSourceRules() {
+  const setting = await prisma.waAiSetting.findUnique({ where: { key: "lead_source_rules" } });
+  return parseLeadSourceRules(setting?.value) ?? undefined;
+}
+
+/** Riwayat beli dari nota kasir (nomor pembeli dicocokkan setelah dibersihkan dari spasi/tanda). */
+async function lookupPastPurchases(tx: Prisma.TransactionClient, phone: string) {
+  const digits = normalizeWaPhone(phone);
+  const local = digits.startsWith("62") ? `0${digits.slice(2)}` : digits;
+  const rows = await tx.$queryRaw<Array<{ purchases: number; last: Date | null }>>`
+    SELECT COUNT(*)::int AS purchases, MAX("soldAt") AS last
+    FROM "Sale"
+    WHERE "voidedAt" IS NULL
+      AND regexp_replace(COALESCE("buyerPhone", ''), '[^0-9]', '', 'g') IN (${digits}, ${local})`;
+  const row = rows[0];
+  return row && row.purchases > 0 ? { purchases: row.purchases, last: row.last } : null;
+}
 
 async function getReplyDebounceSeconds(): Promise<number> {
   const setting = await prisma.waAiSetting.findUnique({ where: { key: "reply_debounce_seconds" } });
@@ -231,6 +268,7 @@ export async function receiveWaIncomingMessage(
   const delayMs = options.delayMs ?? replyDelayMs(input.message, await getReplyDebounceSeconds());
   const replyDueAt = new Date(now.getTime() + delayMs);
   const rawPayload = (input.raw === undefined || input.raw === null ? input : input.raw) as Prisma.InputJsonValue;
+  const leadSourceRules = await getLeadSourceRules();
 
   try {
     const conversationId = await prisma.$transaction(async (tx) => {
@@ -246,6 +284,17 @@ export async function receiveWaIncomingMessage(
           where: { id: customer.id },
           data: { preferredGreeting: greetingCorrection }
         });
+      }
+
+      // Asal chat dicatat sekali, dari pesan pertama yang memberi petunjuk, dan tidak ditimpa lagi.
+      if (!customer.leadSource) {
+        const found = detectLeadSource(input.message, input.raw, leadSourceRules);
+        if (found) {
+          customer = await tx.waCustomer.update({
+            where: { id: customer.id },
+            data: { leadSource: found.source, leadSourceNote: found.evidence.slice(0, 120) }
+          });
+        }
       }
 
       const openConversation = await tx.waConversation.findFirst({
@@ -321,7 +370,8 @@ export async function processWaConversationReply(
     const result = await prisma.$transaction(async (tx) => {
       const row = await tx.waConversation.findUnique({ where: { id: conversationId }, include: { customer: true } });
       if (!row) return null;
-      const { customer, ...conversation } = row;
+      const { customer: loadedCustomer, ...conversation } = row;
+      let customer = loadedCustomer;
 
       const recent = await tx.waMessage.findMany({
         where: { conversationId },
@@ -339,6 +389,24 @@ export async function processWaConversationReply(
 
       const previousTopic = await readPreviousTopic(tx, conversationId, now);
       const topic = resolveWaAiTopic(mergedMessage, previousTopic);
+
+      // Profil kebutuhan: belajar dari gelembung ini, simpan hanya bila ada yang berubah.
+      const previousProfile = parseProfile(customer.profile);
+      const profile = mergeProfile(previousProfile, extractProfileSignals(mergedMessage), now);
+      const profileChanged = profile.updatedAt !== previousProfile.updatedAt;
+      const past = await lookupPastPurchases(tx, conversation.phone);
+      const pastChanged =
+        past !== null &&
+        (!customer.isKnownCustomer || customer.lastDealAt?.getTime() !== (past.last?.getTime() ?? undefined));
+      if (profileChanged || pastChanged) {
+        customer = await tx.waCustomer.update({
+          where: { id: customer.id },
+          data: {
+            ...(profileChanged ? { profile: profile as Prisma.InputJsonValue } : {}),
+            ...(past ? { isKnownCustomer: true, lastDealAt: past.last } : {})
+          }
+        });
+      }
 
       const decision = decideWaAiPolicy({
         customerPolicy: customer.customerAiPolicy,
@@ -392,6 +460,9 @@ export async function processWaConversationReply(
             riskLevel,
             intent,
             topic,
+            needs: profileSummaryLine(profile),
+            leadSource: customer.leadSource ? (waLeadSourceLabels[customer.leadSource] ?? customer.leadSource) : undefined,
+            returningPurchases: past?.purchases,
             lastMessage: mergedMessage,
             summary
           })
@@ -417,6 +488,8 @@ export async function processWaConversationReply(
         event,
         topic,
         previousTopic,
+        profile,
+        past,
         intent,
         leadScore,
         riskLevel,
@@ -431,7 +504,7 @@ export async function processWaConversationReply(
       return { ok: true, skipped: true, reason: "nothing_pending" };
     }
 
-    const draftReply = await responseDraft({
+    const draft = await responseDraft({
       action: result.decision.action,
       reason: result.decision.reason,
       intent: result.intent,
@@ -440,8 +513,13 @@ export async function processWaConversationReply(
       preferredGreeting: result.customer.preferredGreeting,
       topic: result.topic,
       previousTopic: result.previousTopic,
-      storeOpen: isStoreOpenNow(now)
+      storeOpen: isStoreOpenNow(now),
+      profileText: describeProfileForAi(result.profile, {
+        returningCustomer: result.past ? { purchases: result.past.purchases } : null
+      }),
+      offeredUnitIds: result.profile.offeredUnitIds
     });
+    const draftReply = draft.text;
 
     let delivered: boolean | undefined;
     let superseded = false;
@@ -466,6 +544,13 @@ export async function processWaConversationReply(
         await prisma.waMessage.create({
           data: { conversationId, direction: "AI_OUTBOUND", body: draftReply }
         });
+        if (draft.offeredUnitIds.length > 0) {
+          const withOffered: WaCustomerProfile = addOfferedUnits(result.profile, draft.offeredUnitIds, now);
+          await prisma.waCustomer.update({
+            where: { id: result.customer.id },
+            data: { profile: withOffered as Prisma.InputJsonValue }
+          });
+        }
         if (options.deliver === "fonnte") {
           delivered = await sendFonnteMessage({ target: result.conversation.phone, message: draftReply });
           await prisma.waAiEventLog.create({

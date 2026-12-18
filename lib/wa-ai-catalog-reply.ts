@@ -44,7 +44,8 @@ const hardSafetyPreamble = [
   "7. Setiap kali membahas unit tertentu (customer bertanya soal unit itu atau kamu merekomendasikannya), WAJIB sebutkan lokasi unit tersebut sekarang (field lokasi di STOK_TERSEDIA, Kajen atau Wiradesa) — supaya customer tidak salah datang ke toko yang ternyata tidak ada unitnya.",
   "8. Kalau customer tanya kondisi kesehatan baterai atau SSD unit tertentu, sampaikan apa adanya dari field kesehatanBaterai/kesehatanSsd (dalam persen) di STOK_TERSEDIA. Kalau nilainya kosong/null, sampaikan datanya belum tercatat dan perlu dicek admin — jangan mengarang angka.",
   "9. Untuk jam buka, lokasi, garansi, bonus, cara bayar, kirim, nego, dan biaya servis, hanya boleh menyebut yang tertulis di INFO_TOKO. Kalau tidak tertulis atau tertulis (belum diisi), katakan akan dicek admin. Jangan mengarang dan jangan menjanjikan potongan harga.",
-  "10. Ikuti STATUS_TOKO. Kalau toko tutup, tetap bantu menjawab, tapi jangan menyuruh datang atau menjanjikan admin membalas sekarang; sebut jam buka, dan kalau mau datang di luar jam itu harus janjian dulu dengan admin."
+  "10. Ikuti STATUS_TOKO. Kalau toko tutup, tetap bantu menjawab, tapi jangan menyuruh datang atau menjanjikan admin membalas sekarang; sebut jam buka, dan kalau mau datang di luar jam itu harus janjian dulu dengan admin.",
+  "11. Pakai PROFIL_PELANGGAN: jangan menanyakan lagi hal yang sudah diketahui, tanyakan paling banyak SATU hal dari BELUM DIKETAHUI per balasan, dan jangan menawarkan ulang unit bertanda sudahDitawarkan kecuali pelanggan memintanya. Kalau pelanggan lama, sapa hangat tanpa menyebut detail transaksi."
 ].join("\n");
 
 const servicePreamble = [
@@ -99,7 +100,8 @@ export type WaAiCatalogReplyResult = {
   candidateUnits: WaAiCatalogUnit[];
 };
 
-function buildUserContent(units: WaAiCatalogUnit[], messages: WaAiCatalogReplyMessage[], serviceMode = false) {
+function buildUserContent(units: WaAiCatalogUnit[], messages: WaAiCatalogReplyMessage[], serviceMode = false, offeredUnitIds: string[] = []) {
+  const offered = new Set(offeredUnitIds);
   const transcript = messages
     .slice(-10)
     .map((message) => `${message.direction === "INBOUND" ? "Customer" : "Admin/AI"}: ${message.body}`)
@@ -116,7 +118,8 @@ function buildUserContent(units: WaAiCatalogUnit[], messages: WaAiCatalogReplyMe
       harga: unit.price,
       lokasi: unit.location,
       kesehatanBaterai: unit.batteryHealth,
-      kesehatanSsd: unit.ssdHealth
+      kesehatanSsd: unit.ssdHealth,
+      sudahDitawarkan: offered.has(unit.id)
     }))
   );
 
@@ -136,6 +139,10 @@ export async function generateWaAiCatalogReply(input: {
   /** Topik percakapan (BELI/SERVIS/RAKIT/BELUM_JELAS). Servis & rakit tidak memakai stok laptop sama sekali. */
   topic?: WaAiTopic;
   now?: Date;
+  /** Hasil describeProfileForAi(): kebutuhan yang sudah diketahui dan yang belum. */
+  profileText?: string;
+  /** Unit yang sudah pernah ditawarkan ke pelanggan ini. */
+  offeredUnitIds?: string[];
 }): Promise<WaAiCatalogReplyResult | null> {
   const apiKey = process.env.OPENAI_API_KEY;
   const model = process.env.OPENAI_MODEL;
@@ -174,10 +181,11 @@ export async function generateWaAiCatalogReply(input: {
     `STATUS_TOKO:\n${storeStatus}`,
     `INFO_TOKO:\n${storeInfo}`,
     topicBlock,
+    ...(input.profileText && !serviceMode ? [`PROFIL_PELANGGAN:\n${input.profileText}`] : []),
     `SAPAAN:\n${greetingInstruction}`,
     `GAYA BICARA (boleh diatur admin toko):\n${persona}`
   ].join("\n\n");
-  const userContent = buildUserContent(units, input.messages, serviceMode);
+  const userContent = buildUserContent(units, input.messages, serviceMode, input.offeredUnitIds);
 
   const controller = new AbortController();
   const timeout = setTimeout(() => controller.abort(), 15000);

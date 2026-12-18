@@ -4,6 +4,7 @@ import { prisma } from "@/lib/prisma";
 import { requireRole } from "@/lib/session";
 import { formatDateWib } from "@/lib/inventory";
 import { defaultWaAiPersonaPrompt, defaultWaAiStoreInfo } from "@/lib/wa-ai-catalog-reply";
+import { parseProfile, profileSummaryLine, waLeadSourceLabels } from "@/lib/wa-ai-profile";
 import { waChannelIds, waChannelLabels, type WaChannelId } from "@/lib/wa-ai-channels";
 import { defaultWaFollowUpHours, isConversationDueForFollowUp, type WaFollowUpMode } from "@/lib/wa-ai-followup";
 import { FlashNotice } from "../FlashNotice";
@@ -364,6 +365,7 @@ export default async function WaAiPage({ searchParams }: { searchParams?: { erro
                   const decisionEvent = conversation.events.find((event) => event.eventType === "WA_INCOMING_POLICY_DECISION");
                   const topicValue = (decisionEvent?.payload as { topic?: unknown } | null)?.topic;
                   const topicLabel = typeof topicValue === "string" ? topicLabels[topicValue] : undefined;
+                  const needsLine = profileSummaryLine(parseProfile(conversation.customer.profile));
                   const latestTelegram = conversation.telegramNotifications[0];
                   const needsFollowUp = isConversationDueForFollowUp({
                     status: conversation.status,
@@ -379,6 +381,11 @@ export default async function WaAiPage({ searchParams }: { searchParams?: { erro
                         <strong>{conversation.customer.name || "Tanpa nama"}</strong><br />
                         <small>{conversation.phone}</small><br />
                         <small>{policyLabels[conversation.customer.customerAiPolicy]}</small>
+                        {conversation.customer.leadSource ? (
+                          <><br /><small>Sumber: {waLeadSourceLabels[conversation.customer.leadSource] ?? conversation.customer.leadSource}</small></>
+                        ) : null}
+                        {conversation.customer.isKnownCustomer ? <><br /><small>Pelanggan lama</small></> : null}
+                        {needsLine ? <><br /><small>{needsLine}</small></> : null}
                       </td>
                       <td>
                         <span className={`statusPill ${statusTone(conversation.status)}`}>{statusLabels[conversation.status]}</span><br />

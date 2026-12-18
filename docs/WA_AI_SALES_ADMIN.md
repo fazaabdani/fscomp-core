@@ -362,3 +362,21 @@ Dasar: bagian H/I [ANALISIS_BOT_WA_2026-12-12.md](ANALISIS_BOT_WA_2026-12-12.md)
 **Pengujian:** `npm run test:wa-ai` (29 tes, logika murni) + uji integrasi 8 skenario di database Postgres sementara (3 gelembung dibalas sekali, sapuan, dua pemroses serentak, belum jatuh tempo, admin sudah membalas, jalur n8n, serah ke admin sekali lalu diam, saklar mati). Semua lulus. **Belum teruji:** pemanggilan OpenAI/Fonnte sungguhan (stok di database uji kosong, Fonnte ditiru) dan skenario "pelanggan menulis saat AI menyusun jawaban".
 
 **Pasca-deploy, cek:** (1) jalankan migration lebih dulu; (2) kirim 3 pesan beruntun ke nomor uji, harus satu balasan; (3) lihat `rawPayload` pesan masuk dari iklan Meta di tabel `WaMessage` untuk mengetahui apakah Fonnte menyertakan data sumber iklan (dipakai untuk label sumber lead).
+
+## Tahap 17: Urutan 2 — Profil Pelanggan dan Asal Chat (19 Des 2026)
+
+Dasar: bagian H/I/J [ANALISIS_BOT_WA_2026-12-12.md](ANALISIS_BOT_WA_2026-12-12.md). **Butuh migration `202612190002_wa_customer_profile` (kolom `WaCustomer.profile`, `leadSource`, `leadSourceNote`) SEBELUM kode ini jalan**, setelah `202612190001`. Aditif dan idempotent.
+
+**Profil kebutuhan (`lib/wa-ai-profile.ts`, murni, aturan kata, bukan AI):** budget (4 jt, 4,5 juta, 3-4 juta, maks 5 jt, di atas 6 jt, Rp 4.500.000, 900rb), pemakaian (kuliah, sekolah, kantor, gaming, desain/editing, coding, jualan online, meeting online), merek, ukuran layar, touchscreen, unit dari tautan katalog ("tertarik dengan Unit 29-B5"), keberatan (harga, ragu kondisi, baterai, cicilan, pengiriman). Disimpan di `WaCustomer.profile`; budget terbaru menggantikan yang lama, daftar bertambah tanpa duplikat. Diperbarui di tahap balas (`processWaConversationReply`) dari gabungan gelembung.
+
+**Dipakai AI:** blok `PROFIL_PELANGGAN` di prompt berisi yang SUDAH diketahui (jangan ditanya ulang) dan yang BELUM (tanya satu saja), pelanggan baru atau lama, dan tiap unit di stok bertanda `sudahDitawarkan` bila pernah direkomendasikan (disimpan di `profile.offeredUnitIds`, maks 12). Nama dan nomor pelanggan tidak masuk prompt. Aturan wajib #11 di `hardSafetyPreamble`.
+
+**Pelanggan lama:** nomor dicocokkan ke `Sale.buyerPhone` (dibersihkan dari spasi/tanda, tanpa transaksi void) lewat query mentah; bila ada, `isKnownCustomer` dan `lastDealAt` diisi. Bot menyapa hangat tanpa menyebut detail nota.
+
+**Asal chat:** `detectLeadSource()` di `receiveWaIncomingMessage`, dicatat sekali dan tidak ditimpa. Kosakata sama dengan kasir (`Sale.leadSource`: IKLAN_META, KATALOG, INSTAGRAM, TIKTOK_FB, REFERRAL, ...), jadi nanti bisa dicocokkan ke penjualan. Aturan bawaan: tautan katalog (teks "Harga di katalog", "saya cari PC dengan budget") = KATALOG; kata "dari iklan / lihat iklan / iklan fb / iklan ig / [iklan / #iklan" = IKLAN_META; muatan mentah webhook yang memuat penanda iklan Meta (ctwa, referral, ad_id) = IKLAN_META. Bisa ditambah lewat setting `lead_source_rules` (JSON `[{"source":"IKLAN_META","contains":["promo natal"]}]`). **Agar chat iklan Meta terhitung: isi teks pesan otomatis (prefilled message) di iklan Click-to-WhatsApp dengan kata "iklan", mis. "Halo FS Comp, saya lihat iklan laptop ..."**. Chat tanpa petunjuk dibiarkan kosong (belum diketahui), tidak ditebak.
+
+**Terlihat di:** notifikasi Telegram (Pelanggan lama, Sumber, Kebutuhan) dan kolom Customer di `/wa-ai`.
+
+**Pengujian:** `npm run test:wa-ai` (37 tes) + 12 skenario integrasi di Postgres sementara (termasuk profil sampai ke prompt, unit yang sudah ditawarkan ditandai, nomor tidak bocor ke prompt, asal chat tidak ditimpa, pelanggan lama dari nota, jawaban basi dibuang saat pelanggan menulis lagi). OpenAI dan Fonnte ditiru; stok katalog di tes adalah data palsu.
+
+**Catatan:** nomor WA toko 0816660056 = `62816660056`, sama dengan tautan WhatsApp di katalog (lengkap). Pengaturan `WA_CHANNEL_STORE_NUMBER` / `WA_CHANNEL_STORE_DEVICE` di Coolify belum dipasang.

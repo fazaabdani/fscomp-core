@@ -19,6 +19,7 @@ function run(command, args) {
 run(process.execPath, [
   "node_modules/typescript/bin/tsc",
   "lib/wa-ai-policy.ts",
+  "lib/wa-ai-profile.ts",
   "--target",
   "ES2022",
   "--module",
@@ -32,6 +33,18 @@ run(process.execPath, [
 ]);
 
 const policyModule = await import(pathToFileURL(join(tempDir, "wa-ai-policy.js")).href);
+const profileModule = await import(pathToFileURL(join(tempDir, "wa-ai-profile.js")).href);
+const {
+  extractBudget,
+  extractProfileSignals,
+  mergeProfile,
+  addOfferedUnits,
+  parseProfile,
+  profileSummaryLine,
+  describeProfileForAi,
+  detectLeadSource,
+  parseLeadSourceRules
+} = profileModule;
 const {
   decideWaAiPolicy,
   inferWaAiIntent,
@@ -310,6 +323,88 @@ test("admin sudah membalas setelah pelanggan menulis: tidak ada yang perlu dijaw
     []
   );
   assert.deepEqual(collectPendingInbound([]), []);
+});
+
+test("budget: berbagai cara orang menulis", () => {
+  assert.deepEqual(extractBudget("budget 4 jt an"), { max: 4_000_000 });
+  assert.deepEqual(extractBudget("sekitar 4,5 juta"), { max: 4_500_000 });
+  assert.deepEqual(extractBudget("4jutaan"), { max: 4_000_000 });
+  assert.deepEqual(extractBudget("3-4 juta"), { min: 3_000_000, max: 4_000_000 });
+  assert.deepEqual(extractBudget("3 jt sampai 5 jt"), { min: 3_000_000, max: 5_000_000 });
+  assert.deepEqual(extractBudget("maksimal 5 juta ya"), { max: 5_000_000 });
+  assert.deepEqual(extractBudget("di atas 6 juta"), { min: 6_000_000 });
+  assert.deepEqual(extractBudget("Rp 4.500.000"), { max: 4_500_000 });
+  assert.deepEqual(extractBudget("900rb aja"), { max: 900_000 });
+});
+
+test("budget: angka yang bukan uang tidak terbaca", () => {
+  assert.equal(extractBudget("ram 8 gb ssd 256 gb"), null);
+  assert.equal(extractBudget("layar 14 inch"), null);
+  assert.equal(extractBudget("tahun 2024 ada?"), null);
+  assert.equal(extractBudget("halo kak"), null);
+});
+
+test("sinyal kebutuhan dari chat", () => {
+  const s = extractProfileSignals("cari laptop buat kuliah, layar 14 inch, budget 4 jt, yang asus atau lenovo ya");
+  assert.equal(s.budgetMax, 4_000_000);
+  assert.deepEqual(s.usage, ["kuliah"]);
+  assert.deepEqual(s.brands, ["Asus", "Lenovo"]);
+  assert.equal(s.screen, "14");
+  assert.deepEqual(extractProfileSignals("hp saya rusak").brands, undefined); // "hp" = handphone, bukan merek
+  assert.deepEqual(extractProfileSignals("laptop hp pavilion ada?").brands, ["HP"]);
+  assert.deepEqual(extractProfileSignals("kok mahal banget, takut second").objections, ["harga", "ragu kondisi"]);
+  assert.equal(extractProfileSignals("Saya tertarik dengan Unit 29-B5 - ASUS Vivobook.").interestUnit, "29-B5");
+  assert.deepEqual(extractProfileSignals("halo kak"), {});
+});
+
+test("profil: budget baru menggantikan, daftar bertambah tanpa duplikat, ditandai berubah", () => {
+  const now = new Date("2026-12-19T03:00:00Z");
+  let p = mergeProfile({}, extractProfileSignals("buat kuliah budget 4 jt"), now);
+  assert.equal(p.budgetMax, 4_000_000);
+  p = mergeProfile(p, extractProfileSignals("naik dikit deh 5 juta, buat kuliah dan gaming"), now);
+  assert.equal(p.budgetMax, 5_000_000);
+  assert.deepEqual(p.usage, ["kuliah", "gaming"]);
+  const same = mergeProfile(p, extractProfileSignals("oke kak"), new Date("2026-12-20T03:00:00Z"));
+  assert.equal(same.updatedAt, p.updatedAt, "tanpa perubahan, updatedAt tidak bergeser");
+});
+
+test("profil: unit yang sudah ditawarkan dibatasi dan tidak dobel", () => {
+  const now = new Date("2026-12-19T03:00:00Z");
+  let p = addOfferedUnits({}, ["a", "b"], now);
+  p = addOfferedUnits(p, ["b", "c"], now);
+  assert.deepEqual(p.offeredUnitIds, ["a", "b", "c"]);
+  const many = addOfferedUnits({}, Array.from({ length: 20 }, (_, i) => `u${i}`), now);
+  assert.equal(many.offeredUnitIds.length, 12);
+  assert.deepEqual(parseProfile("bukan objek"), {});
+  assert.equal(parseProfile({ budgetMax: "x" }).budgetMax, undefined);
+});
+
+test("profil untuk AI: yang diketahui jangan ditanya ulang, yang belum cukup satu pertanyaan", () => {
+  const text = describeProfileForAi({ budgetMax: 4_000_000 });
+  assert.match(text, /budget maksimal Rp4 jt/);
+  assert.match(text, /BELUM DIKETAHUI: pemakaian utama/);
+  assert.match(text, /Pelanggan baru/);
+  const full = describeProfileForAi({ budgetMax: 4_000_000, usage: ["kuliah"] }, { returningCustomer: { purchases: 2 } });
+  assert.match(full, /Pelanggan lama: sudah 2x/);
+  assert.match(full, /langsung tawarkan pilihan/);
+  assert.equal(profileSummaryLine({ budgetMax: 4_000_000, usage: ["kuliah"], screen: "14" }), "budget maksimal Rp4 jt · kuliah · 14 inch");
+});
+
+test("asal chat: tautan katalog, iklan Meta, muatan iklan, dan tidak dikenal", () => {
+  const katalog = "Assalamu'alaikum FS Comp.\nSaya tertarik dengan Unit 29-B5 - ASUS.\nHarga di katalog: Rp3.900.000.\nApakah unitnya masih ready?";
+  assert.equal(detectLeadSource(katalog, null)?.source, "KATALOG");
+  assert.equal(detectLeadSource("Halo FS Comp, saya lihat iklan laptop kuliah", null)?.source, "IKLAN_META");
+  assert.equal(detectLeadSource("halo", { referral: { source_type: "ad" } })?.source, "IKLAN_META");
+  assert.equal(detectLeadSource("halo kak ada laptop?", { sender: "628", message: "halo" }), null);
+  assert.equal(detectLeadSource("ada laptop?", null, [{ source: "TIKTOK_FB", contains: ["ada laptop"] }])?.source, "TIKTOK_FB");
+});
+
+test("aturan asal chat dari setting divalidasi", () => {
+  assert.equal(parseLeadSourceRules("bukan array"), null);
+  assert.equal(parseLeadSourceRules([{ source: "NGAWUR", contains: ["x1"] }]), null);
+  assert.deepEqual(parseLeadSourceRules([{ source: "IKLAN_META", contains: ["Promo Natal", "a"] }]), [
+    { source: "IKLAN_META", contains: ["promo natal"] }
+  ]);
 });
 
 await rm(tempDir, { recursive: true, force: true });
