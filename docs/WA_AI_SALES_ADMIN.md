@@ -403,3 +403,32 @@ Dasar: bagian H/I [ANALISIS_BOT_WA_2026-12-12.md](ANALISIS_BOT_WA_2026-12-12.md)
 **Terekam:** event `WA_INCOMING_POLICY_DECISION` memuat `understood`, `mood`, `escalatedByAi`, sehingga ketepatan AI bisa ditinjau nanti.
 
 **Pengujian:** `npm run test:wa-ai` (43 tes) + 18 skenario integrasi di Postgres sementara, termasuk: marah tanpa kata kunci dinaikkan ke admin, AI tidak bisa menurunkan intent bayar, PAHAM gagal tetap dibalas, topik/kebutuhan/suasana sampai ke penulis, saklar `understand_enabled`. OpenAI ditiru; **belum diuji dengan model sungguhan**, jadi ketepatan pembacaan AI baru bisa dinilai lewat set tes (urutan 11) atau pemantauan nyata.
+
+### Status deploy (19 Des 2026)
+- Urutan 1, 2, dan 3 sudah live di produksi (commit `c3a61b9f`, `8fb90fe6`, `cd4dec34`). Migration `202612190001_wa_reply_due` dan `202612190002_wa_customer_profile` dijalankan lebih dulu (aditif, idempoten) lalu tercatat lewat `prisma migrate deploy`.
+- **Cron sapuan terpasang** di server toko (user `faza`): `* * * * * $HOME/wa-sweep.sh` memanggil `/api/wa/sweep` dari dalam container (token dibaca dari environment container, tidak ada di file). Log hanya terisi saat ada yang diproses atau error: `~/wa-sweep.log`. Cadangan crontab lama: `~/crontab.bak-20261219`. Skrip mencari container lewat nama `lhbr78ngql5noay0zul1gxok`, jadi tetap jalan setelah redeploy.
+- Belum terpasang di Coolify: `OPENAI_MODEL_SMALL` (model kecil untuk PAHAM), `WA_CHANNEL_STORE_NUMBER`, `WA_CHANNEL_STORE_DEVICE`.
+- Belum diuji dengan chat sungguhan: kirim 3 pesan beruntun ke 0816660056 (harus satu balasan) dan cek `WaMessage.rawPayload` pesan dari iklan Meta.
+
+## Tahap 19: Urutan 4 — Pusat Pengetahuan dan Belum Terjawab (19 Des 2026)
+
+Dasar: bagian I [ANALISIS_BOT_WA_2026-12-12.md](ANALISIS_BOT_WA_2026-12-12.md). **Ada migration baru** `202612190003_wa_ai_knowledge` (2 tabel baru, aditif, idempoten). Belum di-commit dan belum di-deploy.
+
+**Halaman:** `/wa-ai/pengetahuan` (tautan dari `/wa-ai`, menampilkan jumlah pertanyaan belum terjawab). Hak akses sama dengan `/wa-ai` (admin dan sales).
+
+**Pusat Pengetahuan (`WaAiKnowledge`):** satu entri = satu fakta resmi. Kolom: judul, kategori (jam/lokasi, garansi, bayar, kirim, nego, servis, rakit, retur, promo, lain), jawaban (maks 1200 huruf), kata pemicu (opsional, maks 12), status AKTIF/DRAF, berlaku mulai/sampai (hari WIB, akhir hari 23.59). Tambah, ubah, aktifkan/jadikan draf, hapus (dua langkah). Semua perubahan tercatat di `WaAiEventLog` (`ADMIN_KNOWLEDGE_UPDATE`, memuat nilai sebelumnya).
+
+**Cara bot memakainya (`lib/wa-ai-knowledge.ts`, `wa-ai-knowledge-store.ts`):**
+- Hanya entri AKTIF dan di dalam masa berlaku yang masuk prompt penulis, sebagai blok `PENGETAHUAN_TOKO`. Promo yang lewat tanggal otomatis berhenti dipakai.
+- Entri yang kata pemicunya cocok dengan 4 chat terakhir pelanggan didahulukan; sisanya menurut urutan kategori. Batas 30 entri dan 5000 huruf, tiap jawaban dipotong di 700 huruf, supaya prompt tidak membengkak.
+- Bila `INFO_TOKO` dan `PENGETAHUAN_TOKO` bertentangan, bot mengikuti `PENGETAHUAN_TOKO` (aturan 9 di prompt). Harga dan stok unit tetap hanya dari katalog.
+- Kotak "Info Toko" lama tetap dipakai; Pusat Pengetahuan menambah, bukan menggantikan.
+- Gagal membaca tabel pengetahuan tidak pernah menggagalkan balasan (bot jalan dengan `INFO_TOKO` saja).
+
+**Belum Terjawab (`WaAiUnanswered`):** penulis kini mengisi field `unansweredQuestion` bila pelanggan menanyakan fakta/kebijakan toko yang tidak ada di `INFO_TOKO`/`PENGETAHUAN_TOKO` (bukan pertanyaan stok atau harga unit). Pertanyaan dibersihkan dulu (nomor telepon, email, tautan disamarkan; maks 160 huruf) lalu dicatat hanya bila jawaban benar-benar terkirim (jawaban basi tidak mencatat). Pertanyaan semakna digabung lewat kunci kata + kemiripan (Jaccard >= 0.6, kunci kurang dari 3 kata hanya cocok bila persis sama), jumlah tanya naik. Yang sudah SELESAI lalu ditanyakan lagi dibuka kembali; yang DIABAIKAN tidak dibuka lagi. Admin menekan **Jawab & simpan** (judul sudah terisi dari pertanyaan) dan jawabannya jadi entri aktif sekaligus menutup pertanyaan itu.
+
+**Sengaja belum:** aturan nego berupa angka (batas diskon per kategori dan siapa yang memutuskan). Selama bot belum boleh menawar, nego tetap diserahkan ke admin; angkanya baru berguna bersama mode saran Telegram (urutan 9).
+
+**Pengujian:** `npm run test:wa-ai` 49 tes (entri aktif/draf/kedaluwarsa, urutan pemicu, batas ukuran, sanitasi nomor/email/tautan, pengelompokan kemiripan) + 22 skenario integrasi di Postgres sementara (entri aktif masuk prompt, draf dan promo kedaluwarsa tidak, tanpa entri tetap jalan, pertanyaan digabung dan nomor disamarkan, buka lagi/abaikan, jawaban basi tidak mencatat). OpenAI ditiru. **Belum diuji:** tampilan halaman dan aksi formulir di browser (butuh login), dan apakah model sungguhan mengisi `unansweredQuestion` dengan tepat (risiko: terlalu sering atau terlalu jarang mengisi; pantau halaman Belum Terjawab beberapa hari pertama).
+
+**Saat deploy:** jalankan migration `202612190003_wa_ai_knowledge` lebih dulu. Halaman `/wa-ai` menghitung pertanyaan belum terjawab, jadi error bila tabelnya belum ada.

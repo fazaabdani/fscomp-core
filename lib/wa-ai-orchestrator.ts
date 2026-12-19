@@ -2,6 +2,7 @@ import { Prisma, type WaLeadScore, type WaRiskLevel } from "@prisma/client";
 import { prisma } from "./prisma";
 import { isWaChannelActive, type WaChannelId } from "./wa-ai-channels";
 import { generateWaAiCatalogReply, type WaAiCatalogReplyMessage } from "./wa-ai-catalog-reply";
+import { recordUnansweredQuestion } from "./wa-ai-knowledge-store";
 import {
   buildWaConversationSummary,
   inferLeadScore,
@@ -127,7 +128,7 @@ async function readPreviousTopic(
   return topicValues.find((value) => value === topic) ?? null;
 }
 
-type DraftResult = { text: string; offeredUnitIds: string[] };
+type DraftResult = { text: string; offeredUnitIds: string[]; unansweredQuestion?: string | null };
 
 async function responseDraft(input: {
   action: string;
@@ -169,7 +170,13 @@ async function responseDraft(input: {
       profileText: input.profileText,
       offeredUnitIds: input.offeredUnitIds
     });
-    if (generated) return { text: generated.reply, offeredUnitIds: generated.recommendedUnitIds };
+    if (generated) {
+      return {
+        text: generated.reply,
+        offeredUnitIds: generated.recommendedUnitIds,
+        unansweredQuestion: generated.unansweredQuestion ?? null
+      };
+    }
     if (serviceMode) return plain(waAiGeneralServiceBridgeMessage({ closed }));
     return plain(closed ? waAiOutsideHoursMessage() : waAiCatalogErrorMessage());
   }
@@ -605,6 +612,9 @@ export async function processWaConversationReply(
         await prisma.waMessage.create({
           data: { conversationId, direction: "AI_OUTBOUND", body: draftReply }
         });
+        if (draft.unansweredQuestion) {
+          await recordUnansweredQuestion({ question: draft.unansweredQuestion, conversationId });
+        }
         if (draft.offeredUnitIds.length > 0) {
           const withOffered: WaCustomerProfile = addOfferedUnits(result.profile, draft.offeredUnitIds, now);
           await prisma.waCustomer.update({

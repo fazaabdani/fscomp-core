@@ -601,6 +601,40 @@ model Testimonial {
   createdBy   User?    @relation(fields: [createdById], references: [id])
 }
 
+/// Pusat Pengetahuan bot WA: satu entri = satu fakta/aturan resmi dari admin. Hanya entri ACTIVE
+/// yang berlaku (promo punya validFrom/validUntil) yang boleh disebut bot. Harga/stok tetap dari katalog.
+model WaAiKnowledge {
+  id          String    @id @default(cuid())
+  title       String
+  category    String
+  answer      String
+  triggers    String[]  @default([])
+  status      String    @default("ACTIVE")
+  validFrom   DateTime?
+  validUntil  DateTime?
+  updatedBy   String?
+  createdAt   DateTime  @default(now())
+  updatedAt   DateTime  @updatedAt
+
+  @@index([status, category])
+}
+
+/// Pertanyaan fakta toko yang bot tidak bisa jawab. Dikelompokkan per questionKey, jadi satu
+/// ketukan admin ("Jawab & simpan") menutup semua pertanyaan serupa berikutnya.
+model WaAiUnanswered {
+  id                  String   @id @default(cuid())
+  question            String
+  questionKey         String   @unique
+  count               Int      @default(1)
+  status              String   @default("OPEN")
+  conversationId      String?
+  resolvedKnowledgeId String?
+  firstAskedAt        DateTime @default(now())
+  lastAskedAt         DateTime @default(now())
+
+  @@index([status, lastAskedAt])
+}
+
 model WaAiEventLog {
   id             String          @id @default(cuid())
   conversationId String?

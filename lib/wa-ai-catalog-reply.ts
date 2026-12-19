@@ -1,5 +1,6 @@
 import { prisma } from "./prisma";
 import { getSafeWaCatalogUnits, type WaAiCatalogUnit } from "./wa-ai-catalog";
+import { loadKnowledgeForPrompt } from "./wa-ai-knowledge-store";
 import { isStoreOpenNow, storeHoursText, type WaAiTopic } from "./wa-ai-policy";
 
 /**
@@ -43,9 +44,10 @@ const hardSafetyPreamble = [
   "6. Kalau customer menyebutkan gejala/keluhan teknis pada unit (misalnya rusak, error, lemot, mati sendiri, nge-hang), boleh kasih insight kemungkinan penyebab secara umum, tapi WAJIB tutup dengan mengarahkan bawa unit ke toko (Kajen/Wiradesa) untuk pengecekan fisik memastikan penyebab pastinya — jangan pernah mendiagnosis pasti atau menjanjikan hasil servis/garansi tanpa cek langsung.",
   "7. Setiap kali membahas unit tertentu (customer bertanya soal unit itu atau kamu merekomendasikannya), WAJIB sebutkan lokasi unit tersebut sekarang (field lokasi di STOK_TERSEDIA, Kajen atau Wiradesa) — supaya customer tidak salah datang ke toko yang ternyata tidak ada unitnya.",
   "8. Kalau customer tanya kondisi kesehatan baterai atau SSD unit tertentu, sampaikan apa adanya dari field kesehatanBaterai/kesehatanSsd (dalam persen) di STOK_TERSEDIA. Kalau nilainya kosong/null, sampaikan datanya belum tercatat dan perlu dicek admin — jangan mengarang angka.",
-  "9. Untuk jam buka, lokasi, garansi, bonus, cara bayar, kirim, nego, dan biaya servis, hanya boleh menyebut yang tertulis di INFO_TOKO. Kalau tidak tertulis atau tertulis (belum diisi), katakan akan dicek admin. Jangan mengarang dan jangan menjanjikan potongan harga.",
+  "9. Untuk jam buka, lokasi, garansi, bonus, cara bayar, kirim, nego, promo, retur, dan biaya servis, hanya boleh menyebut yang tertulis di INFO_TOKO atau PENGETAHUAN_TOKO. Kalau keduanya bertentangan, ikuti PENGETAHUAN_TOKO (lebih baru dan spesifik). Kalau tidak tertulis atau tertulis (belum diisi), katakan akan dicek admin. Jangan mengarang dan jangan menjanjikan potongan harga.",
   "10. Ikuti STATUS_TOKO. Kalau toko tutup, tetap bantu menjawab, tapi jangan menyuruh datang atau menjanjikan admin membalas sekarang; sebut jam buka, dan kalau mau datang di luar jam itu harus janjian dulu dengan admin.",
-  "11. Pakai PROFIL_PELANGGAN: jangan menanyakan lagi hal yang sudah diketahui, tanyakan paling banyak SATU hal dari BELUM DIKETAHUI per balasan, dan jangan menawarkan ulang unit bertanda sudahDitawarkan kecuali pelanggan memintanya. Kalau pelanggan lama, sapa hangat tanpa menyebut detail transaksi."
+  "11. Pakai PROFIL_PELANGGAN: jangan menanyakan lagi hal yang sudah diketahui, tanyakan paling banyak SATU hal dari BELUM DIKETAHUI per balasan, dan jangan menawarkan ulang unit bertanda sudahDitawarkan kecuali pelanggan memintanya. Kalau pelanggan lama, sapa hangat tanpa menyebut detail transaksi.",
+  "12. Field unansweredQuestion: isi HANYA bila pelanggan menanyakan FAKTA atau KEBIJAKAN TOKO (mis. cara bayar, kirim, kredit, retur, alamat lengkap) yang tidak ada di INFO_TOKO/PENGETAHUAN_TOKO sehingga kamu terpaksa menjawab 'dicek admin dulu'. Tulis pertanyaannya singkat dan netral tanpa nama atau nomor siapa pun. Untuk pertanyaan stok, harga unit, atau hal yang sudah terjawab, isi null."
 ].join("\n");
 
 const servicePreamble = [
@@ -76,9 +78,10 @@ const responseJsonSchema = {
     type: "object",
     properties: {
       reply: { type: "string" },
-      recommendedUnitIds: { type: "array", items: { type: "string" } }
+      recommendedUnitIds: { type: "array", items: { type: "string" } },
+      unansweredQuestion: { type: ["string", "null"] }
     },
-    required: ["reply", "recommendedUnitIds"],
+    required: ["reply", "recommendedUnitIds", "unansweredQuestion"],
     additionalProperties: false
   }
 } as const;
@@ -98,6 +101,8 @@ export type WaAiCatalogReplyResult = {
   reply: string;
   recommendedUnitIds: string[];
   candidateUnits: WaAiCatalogUnit[];
+  /** Pertanyaan fakta toko yang tidak bisa dijawab (belum disanitasi); dicatat ke "Belum Terjawab". */
+  unansweredQuestion?: string | null;
 };
 
 function buildUserContent(units: WaAiCatalogUnit[], messages: WaAiCatalogReplyMessage[], serviceMode = false, offeredUnitIds: string[] = []) {
@@ -165,7 +170,16 @@ export async function generateWaAiCatalogReply(input: {
     }
   }
 
-  const [persona, storeInfo] = await Promise.all([getWaAiPersonaPrompt(), getWaAiStoreInfo()]);
+  const customerText = input.messages
+    .filter((message) => message.direction === "INBOUND")
+    .slice(-4)
+    .map((message) => message.body)
+    .join("\n");
+  const [persona, storeInfo, knowledge] = await Promise.all([
+    getWaAiPersonaPrompt(),
+    getWaAiStoreInfo(),
+    loadKnowledgeForPrompt(customerText, input.now ?? new Date())
+  ]);
   const greetingInstruction = buildGreetingInstruction(input.preferredGreeting);
   const storeOpen = isStoreOpenNow(input.now ?? new Date());
   const storeStatus = storeOpen
@@ -180,6 +194,7 @@ export async function generateWaAiCatalogReply(input: {
     hardSafetyPreamble,
     `STATUS_TOKO:\n${storeStatus}`,
     `INFO_TOKO:\n${storeInfo}`,
+    ...(knowledge.text ? [`PENGETAHUAN_TOKO (resmi dari admin):\n${knowledge.text}`] : []),
     topicBlock,
     ...(input.profileText && !serviceMode ? [`PROFIL_PELANGGAN:\n${input.profileText}`] : []),
     `SAPAAN:\n${greetingInstruction}`,
@@ -215,7 +230,7 @@ export async function generateWaAiCatalogReply(input: {
     const content = data?.choices?.[0]?.message?.content;
     if (typeof content !== "string") return null;
 
-    const parsed = JSON.parse(content) as { reply?: unknown; recommendedUnitIds?: unknown };
+    const parsed = JSON.parse(content) as { reply?: unknown; recommendedUnitIds?: unknown; unansweredQuestion?: unknown };
     if (typeof parsed.reply !== "string" || !parsed.reply.trim()) return null;
 
     const candidateIds = new Set(units.map((unit) => unit.id));
@@ -223,7 +238,12 @@ export async function generateWaAiCatalogReply(input: {
       ? parsed.recommendedUnitIds.filter((id): id is string => typeof id === "string" && candidateIds.has(id))
       : [];
 
-    return { reply: parsed.reply, recommendedUnitIds, candidateUnits: units };
+    return {
+      reply: parsed.reply,
+      recommendedUnitIds,
+      candidateUnits: units,
+      unansweredQuestion: typeof parsed.unansweredQuestion === "string" ? parsed.unansweredQuestion : null
+    };
   } catch {
     return null;
   } finally {

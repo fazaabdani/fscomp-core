@@ -1,4 +1,5 @@
-import { AlertTriangle, Bell, Bot, MessageCircle } from "lucide-react";
+import Link from "next/link";
+import { AlertTriangle, Bell, BookOpen, Bot, MessageCircle } from "lucide-react";
 import type { WaConversationStatus, WaCustomerAiPolicy, WaLeadScore, WaRiskLevel } from "@prisma/client";
 import { prisma } from "@/lib/prisma";
 import { requireRole } from "@/lib/session";
@@ -152,6 +153,8 @@ export default async function WaAiPage({ searchParams }: { searchParams?: { erro
                                 ? "Gagal membuat pesan follow-up (cek OPENAI_API_KEY/OPENAI_MODEL)."
                                 : "";
 
+  const openUnanswered = await prisma.waAiUnanswered.count({ where: { status: "OPEN" } });
+
   const aiEnabledSetting = settings.find((setting) => setting.key === "ai_enabled");
   const isAiEnabled = aiEnabledSetting ? aiEnabledSetting.value !== false : true;
 
@@ -200,6 +203,15 @@ export default async function WaAiPage({ searchParams }: { searchParams?: { erro
       </section>
 
       <FlashNotice message={message} tone={searchParams?.error ? "error" : "success"} queryKeys={["error", "success"]} />
+
+      <section className="panel">
+        <div className="buttonRow noMargin">
+          <Link className="secondaryButton compactButton" href="/wa-ai/pengetahuan">
+            <BookOpen size={16} /> Pusat Pengetahuan bot{openUnanswered > 0 ? ` · ${openUnanswered} pertanyaan belum terjawab` : ""}
+          </Link>
+          <span className="waAiHint">Fakta toko, promo, dan jawaban resmi yang boleh disebut bot.</span>
+        </div>
+      </section>
 
       <section className="panel waAiControlPanel">
         <div className="waAiKillSwitchRow">

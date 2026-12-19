@@ -20,6 +20,7 @@ run(process.execPath, [
   "node_modules/typescript/bin/tsc",
   "lib/wa-ai-policy.ts",
   "lib/wa-ai-profile.ts",
+  "lib/wa-ai-knowledge.ts",
   "--target",
   "ES2022",
   "--module",
@@ -34,6 +35,18 @@ run(process.execPath, [
 
 const policyModule = await import(pathToFileURL(join(tempDir, "wa-ai-policy.js")).href);
 const profileModule = await import(pathToFileURL(join(tempDir, "wa-ai-profile.js")).href);
+const knowledgeModule = await import(pathToFileURL(join(tempDir, "wa-ai-knowledge.js")).href);
+const {
+  parseTriggers,
+  isKnowledgeActive,
+  knowledgeValidity,
+  selectKnowledgeForPrompt,
+  normalizeQuestionKey,
+  sanitizeUnansweredQuestion,
+  questionSimilarity,
+  findSimilarQuestionKey,
+  knowledgeCategoryLabel
+} = knowledgeModule;
 const {
   extractBudget,
   extractProfileSignals,
@@ -487,6 +500,79 @@ test("suasana mengarahkan nada penulis, netral tidak menambah aturan", () => {
   assert.match(moodGuidance("BURU"), /singkat/i);
   assert.equal(moodGuidance("NETRAL"), null);
   assert.match(describeProfileForAi({}, { mood: "RAGU" }), /Suasana pelanggan: ragu/);
+});
+
+const kNow = new Date("2026-12-19T03:00:00.000Z");
+const kEntry = (over = {}) => ({
+  id: "k1",
+  title: "Garansi laptop",
+  category: "GARANSI",
+  answer: "Hardware 3 minggu, software 3 bulan, tertulis di nota.",
+  triggers: ["garansi", "klaim"],
+  status: "ACTIVE",
+  validFrom: null,
+  validUntil: null,
+  ...over
+});
+
+test("pengetahuan: pemicu dipecah rapi, duplikat dan terlalu pendek dibuang", () => {
+  assert.deepEqual(parseTriggers("Garansi, lama garansi\nklaim; garansi, x"), ["garansi", "lama garansi", "klaim"]);
+  assert.equal(parseTriggers(Array.from({ length: 30 }, (_, i) => `kata${i}`).join(",")).length, 12);
+});
+
+test("pengetahuan: hanya entri AKTIF dan di dalam masa berlaku yang dipakai", () => {
+  assert.equal(isKnowledgeActive(kEntry(), kNow), true);
+  assert.equal(isKnowledgeActive(kEntry({ status: "DRAFT" }), kNow), false);
+  assert.equal(isKnowledgeActive(kEntry({ validUntil: new Date("2026-12-01T00:00:00Z") }), kNow), false);
+  assert.equal(isKnowledgeActive(kEntry({ validFrom: new Date("2027-01-01T00:00:00Z") }), kNow), false);
+  assert.equal(knowledgeValidity(kEntry({ validUntil: new Date("2026-12-01T00:00:00Z") }), kNow), "BERAKHIR");
+  assert.equal(knowledgeValidity(kEntry({ status: "DRAFT" }), kNow), "DRAF");
+  assert.equal(knowledgeValidity(kEntry({ validFrom: new Date("2027-01-01T00:00:00Z") }), kNow), "BELUM_MULAI");
+});
+
+test("pengetahuan: entri yang cocok dengan chat didahulukan, draf dan promo kedaluwarsa tidak ikut", () => {
+  const entries = [
+    kEntry({ id: "bayar", title: "Cara bayar", category: "BAYAR", answer: "Transfer BCA atau tunai.", triggers: ["transfer", "bayar"] }),
+    kEntry({ id: "garansi" }),
+    kEntry({ id: "draf", title: "Rahasia draf", status: "DRAFT", triggers: ["garansi"] }),
+    kEntry({ id: "promo-lama", title: "Promo Natal", category: "PROMO", triggers: ["promo"], validUntil: new Date("2026-12-01T00:00:00Z") })
+  ];
+  const r = selectKnowledgeForPrompt(entries, "garansinya berapa lama kak?", kNow);
+  assert.deepEqual(r.usedIds, ["garansi", "bayar"]);
+  assert.deepEqual(r.matchedIds, ["garansi"]);
+  assert.match(r.text, /\[Garansi\] Garansi laptop: Hardware 3 minggu/);
+  assert.doesNotMatch(r.text, /draf|Natal/);
+});
+
+test("pengetahuan: batas jumlah dan panjang menjaga prompt tetap kecil, tanggal berlaku ikut tampil", () => {
+  const many = Array.from({ length: 50 }, (_, i) => kEntry({ id: `e${i}`, title: `Entri ${i}`, answer: "x".repeat(300), triggers: [] }));
+  const r = selectKnowledgeForPrompt(many, "halo", kNow, { maxEntries: 10, maxChars: 2000 });
+  assert.ok(r.usedIds.length <= 10 && r.text.length <= 2100);
+  assert.ok(r.skipped >= 40);
+  const promo = selectKnowledgeForPrompt([kEntry({ category: "PROMO", validUntil: new Date("2026-12-31T16:59:00Z") })], "promo", kNow);
+  assert.match(promo.text, /berlaku sampai 31 Desember 2026/);
+});
+
+test("belum terjawab: pertanyaan yang sama ditulis beda dikelompokkan, nomor dan tautan disamarkan", () => {
+  assert.equal(normalizeQuestionKey("Bisa COD kak?"), normalizeQuestionKey("bisa cod ya"));
+  assert.notEqual(normalizeQuestionKey("bisa cod"), normalizeQuestionKey("bisa kredit"));
+  assert.equal(sanitizeUnansweredQuestion("Bisa dikirim ke Jakarta? hubungi 0812-3456-7890 atau a@b.com"), "Bisa dikirim ke Jakarta? hubungi [nomor] atau [email]");
+  assert.equal(sanitizeUnansweredQuestion("cek https://x.co/abc untuk kredit"), "cek [tautan] untuk kredit");
+  assert.equal(sanitizeUnansweredQuestion("ya"), null);
+  assert.equal(sanitizeUnansweredQuestion(42), null);
+  assert.equal(sanitizeUnansweredQuestion(null), null);
+  assert.ok(sanitizeUnansweredQuestion("a".repeat(500) + " tanya").length <= 160);
+  assert.equal(knowledgeCategoryLabel("GARANSI"), "Garansi");
+});
+
+test("belum terjawab: pertanyaan semakna digabung lewat kemiripan, yang beda maksud tidak", () => {
+  const k = normalizeQuestionKey;
+  assert.ok(questionSimilarity(k("Bisa kredit atau cicilan kak? hubungi [nomor]"), k("bisa kredit atau cicilan ya?")) >= 0.6);
+  assert.ok(questionSimilarity(k("bisa kredit"), k("bisa kirim")) === 0, "kunci pendek hanya cocok bila persis sama");
+  assert.ok(questionSimilarity(k("bisa kirim ke luar pulau"), k("bisa kredit atau cicilan")) < 0.6);
+  assert.equal(findSimilarQuestionKey(k("apakah ada garansi perpanjangan"), [k("bisa cod"), k("ada garansi perpanjangan ya")]), k("ada garansi perpanjangan ya"));
+  assert.equal(findSimilarQuestionKey(k("bisa tukar tambah laptop lama"), [k("bisa kredit atau cicilan")]), null);
+  assert.equal(knowledgeCategoryLabel("ASAL"), "Lainnya");
 });
 
 await rm(tempDir, { recursive: true, force: true });
