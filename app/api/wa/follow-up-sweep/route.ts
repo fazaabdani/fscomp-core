@@ -2,6 +2,14 @@ import { NextResponse } from "next/server";
 import { forbidden, hasIntegrationAccess } from "@/lib/api-auth";
 import { sendFonnteMessage } from "@/lib/fonnte-client";
 import { prisma } from "@/lib/prisma";
+import { parseProfile } from "@/lib/wa-ai-profile";
+import {
+  detectFollowUpRefusal,
+  followUpCooldownMs,
+  isFollowUpQuietTime,
+  maxFollowUpsPerSweep
+} from "@/lib/wa-ai-followup-rules";
+import { parseRupiahAmounts, verifyReply } from "@/lib/wa-ai-compose";
 import {
   generateWaAiFollowUpMessage,
   getWaFollowUpHours,
@@ -24,6 +32,12 @@ export async function POST(request: Request) {
     return NextResponse.json({ ok: true, skipped: true, reason: `mode_${mode.toLowerCase()}` });
   }
 
+  const now = new Date();
+  // Jam wajar saja (09.00-20.00 WIB). Di luar itu tidak mengirim apa pun.
+  if (isFollowUpQuietTime(now)) {
+    return NextResponse.json({ ok: true, skipped: true, reason: "quiet_hours" });
+  }
+
   const hours = await getWaFollowUpHours();
   const candidates = await prisma.waConversation.findMany({
     where: {
@@ -39,8 +53,10 @@ export async function POST(request: Request) {
   });
 
   const results: Array<{ conversationId: string; sent: boolean }> = [];
+  let held = 0;
 
   for (const conversation of candidates) {
+    if (results.length >= maxFollowUpsPerSweep) break;
     const latest = conversation.messages[0];
     const due = isConversationDueForFollowUp({
       status: conversation.status,
@@ -52,11 +68,46 @@ export async function POST(request: Request) {
     });
     if (!due) continue;
 
+    // Pelanggan sudah menolak/selesai: berhenti dan tutup percakapan, jangan dihubungi lagi.
+    const profile = parseProfile(conversation.customer.profile);
+    const inboundTexts = conversation.messages.filter((m) => m.direction === "INBOUND").slice(0, 5).map((m) => m.body);
+    const refusal = detectFollowUpRefusal(inboundTexts);
+    if (refusal || profile.noFollowUp) {
+      await prisma.waConversation.update({ where: { id: conversation.id }, data: { status: "CLOSED" } });
+      if (refusal === "OPT_OUT" && !profile.noFollowUp) {
+        await prisma.waCustomer.update({
+          where: { id: conversation.customerId },
+          data: { profile: { ...profile, noFollowUp: true } }
+        });
+      }
+      await prisma.waAiEventLog.create({
+        data: { conversationId: conversation.id, eventType: "FOLLOWUP_SKIPPED", status: "INFO", reason: refusal ? `customer_${refusal.toLowerCase()}` : "no_follow_up_flag" }
+      });
+      continue;
+    }
+
+    // Satu pelanggan satu follow-up per 3 hari, lintas percakapan.
+    const recent = await prisma.waConversation.count({
+      where: { customerId: conversation.customerId, followupPassiveSentAt: { gte: new Date(now.getTime() - followUpCooldownMs) } }
+    });
+    if (recent > 0) continue;
+
     const message = await generateWaAiFollowUpMessage({
       messages: conversation.messages.slice().reverse(),
       customerName: conversation.customer.name
     });
     if (!message) continue;
+
+    // Pemeriksa yang sama dengan balasan biasa: tanpa harga/diskon karangan.
+    const history = conversation.messages.map((m) => m.body).join("\n");
+    const verdict = verifyReply({ reply: message, units: [], extraAmounts: parseRupiahAmounts(history), allowedText: history, checkSpecs: false });
+    if (!verdict.ok) {
+      held += 1;
+      await prisma.waAiEventLog.create({
+        data: { conversationId: conversation.id, eventType: "FOLLOWUP_HELD", status: "INFO", reason: "verification_rejected", payload: { problems: verdict.problems } }
+      });
+      continue;
+    }
 
     // Claim atomically right before sending so a concurrent sweep run can't send a duplicate
     // follow-up for the same conversation (TOCTOU window between read and send).
@@ -91,6 +142,7 @@ export async function POST(request: Request) {
     mode,
     checked: candidates.length,
     followedUp: results.length,
+    held,
     results
   });
 }

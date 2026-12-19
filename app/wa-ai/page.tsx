@@ -12,6 +12,7 @@ import { FlashNotice } from "../FlashNotice";
 import {
   releaseWaConversationToAiAction,
   sendManualFollowUpAction,
+  sendWaSuggestionAction,
   takeoverWaConversationAction,
   updateWaAiChannelsAction,
   updateWaAiEnabledAction,
@@ -102,7 +103,7 @@ export default async function WaAiPage({ searchParams }: { searchParams?: { erro
         },
         events: {
           orderBy: { createdAt: "desc" },
-          take: 6
+          take: 12
         },
         telegramNotifications: {
           orderBy: { createdAt: "desc" },
@@ -133,6 +134,8 @@ export default async function WaAiPage({ searchParams }: { searchParams?: { erro
               ? "Gaya bicara AI berhasil disimpan."
               : searchParams?.success === "store-info-updated"
                 ? "Info toko berhasil disimpan."
+              : searchParams?.success === "suggestion-sent"
+                ? "Saran balasan terkirim ke pelanggan. AI berhenti membalas percakapan ini."
               : searchParams?.success === "channels-updated"
                 ? "Nomor WA aktif berhasil diperbarui."
                 : searchParams?.success === "ai-enabled"
@@ -209,6 +212,8 @@ export default async function WaAiPage({ searchParams }: { searchParams?: { erro
           <Link className="secondaryButton compactButton" href="/wa-ai/pengetahuan">
             <BookOpen size={16} /> Pusat Pengetahuan bot{openUnanswered > 0 ? ` · ${openUnanswered} pertanyaan belum terjawab` : ""}
           </Link>
+          <Link className="secondaryButton compactButton" href="/wa-ai/ringkasan">Ringkasan</Link>
+          <Link className="secondaryButton compactButton" href="/wa-ai/coba">Coba Bot</Link>
           <span className="waAiHint">Fakta toko, promo, dan jawaban resmi yang boleh disebut bot.</span>
         </div>
       </section>
@@ -423,6 +428,24 @@ export default async function WaAiPage({ searchParams }: { searchParams?: { erro
                         {needsFollowUp ? <><br /><span className="statusPill yellow">Perlu Follow-up</span></> : null}
                       </td>
                       <td className="waAiActionsCell">
+                        {(() => {
+                          const suggestion = conversation.events.find((event) => event.eventType === "WA_REPLY_SUGGESTION");
+                          const payload = (suggestion?.payload && typeof suggestion.payload === "object" ? suggestion.payload : {}) as { text?: string; sentAt?: string };
+                          const adminAnswered = conversation.messages.some((m) => m.direction === "ADMIN_OUTBOUND");
+                          if (!suggestion || payload.sentAt || !payload.text || adminAnswered) return null;
+                          return (
+                            <details className="panelSubsection">
+                              <summary><strong>Saran balasan dari bot</strong> (belum dikirim)</summary>
+                              <form action={sendWaSuggestionAction.bind(null, suggestion.id)} className="formGrid">
+                                <textarea name="text" rows={4} maxLength={1000} defaultValue={payload.text} required />
+                                <div className="buttonRow noMargin">
+                                  <button className="primaryButton compactButton" type="submit">Kirim ke pelanggan</button>
+                                </div>
+                                <small>Boleh diubah dulu. Setelah dikirim, AI berhenti membalas percakapan ini.</small>
+                              </form>
+                            </details>
+                          );
+                        })()}
                         <div className="waAiPrimaryActions">
                           <form action={takeoverWaConversationAction.bind(null, conversation.id)}>
                             <button className="secondaryButton compactButton" type="submit">Ambil Alih</button>

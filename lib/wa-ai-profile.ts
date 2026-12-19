@@ -17,6 +17,8 @@ export type WaCustomerProfile = {
   interestUnit?: string;
   offeredUnitIds?: string[];
   objections?: string[];
+  /** Pelanggan minta tidak dihubungi lagi: tidak ada follow-up otomatis. */
+  noFollowUp?: boolean;
   updatedAt?: string;
 };
 
@@ -158,6 +160,7 @@ export function parseProfile(value: unknown): WaCustomerProfile {
     interestUnit: typeof raw.interestUnit === "string" ? raw.interestUnit : undefined,
     offeredUnitIds: strs(raw.offeredUnitIds, MAX_OFFERED),
     objections: strs(raw.objections, MAX_LIST),
+    noFollowUp: raw.noFollowUp === true ? true : undefined,
     updatedAt: typeof raw.updatedAt === "string" ? raw.updatedAt : undefined
   };
 }

@@ -5560,3 +5560,18 @@ body > .labelPrintPortal {
     display: block !important;
   }
 }
+
+/* WA AI: pratinjau gelembung chat di halaman Coba Bot */
+.waAiBubbles {
+  display: grid;
+  gap: 6px;
+  max-width: 440px;
+}
+.waAiBubble {
+  margin: 0;
+  padding: 8px 12px;
+  border-radius: 12px 12px 12px 3px;
+  background: #e7f5ea;
+  white-space: pre-wrap;
+  font-size: 0.95rem;
+}

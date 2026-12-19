@@ -1,6 +1,8 @@
 import { prisma } from "./prisma";
 import { getSafeWaCatalogUnits, type WaAiCatalogUnit } from "./wa-ai-catalog";
 import { loadKnowledgeForPrompt } from "./wa-ai-knowledge-store";
+import { parseRupiahAmounts, verifyReply } from "./wa-ai-compose";
+import { pickUnits, wantsFullList, type PickNeeds, type PickResult } from "./wa-ai-pick";
 import { isStoreOpenNow, storeHoursText, type WaAiTopic } from "./wa-ai-policy";
 
 /**
@@ -47,7 +49,9 @@ const hardSafetyPreamble = [
   "9. Untuk jam buka, lokasi, garansi, bonus, cara bayar, kirim, nego, promo, retur, dan biaya servis, hanya boleh menyebut yang tertulis di INFO_TOKO atau PENGETAHUAN_TOKO. Kalau keduanya bertentangan, ikuti PENGETAHUAN_TOKO (lebih baru dan spesifik). Kalau tidak tertulis atau tertulis (belum diisi), katakan akan dicek admin. Jangan mengarang dan jangan menjanjikan potongan harga.",
   "10. Ikuti STATUS_TOKO. Kalau toko tutup, tetap bantu menjawab, tapi jangan menyuruh datang atau menjanjikan admin membalas sekarang; sebut jam buka, dan kalau mau datang di luar jam itu harus janjian dulu dengan admin.",
   "11. Pakai PROFIL_PELANGGAN: jangan menanyakan lagi hal yang sudah diketahui, tanyakan paling banyak SATU hal dari BELUM DIKETAHUI per balasan, dan jangan menawarkan ulang unit bertanda sudahDitawarkan kecuali pelanggan memintanya. Kalau pelanggan lama, sapa hangat tanpa menyebut detail transaksi.",
-  "12. Field unansweredQuestion: isi HANYA bila pelanggan menanyakan FAKTA atau KEBIJAKAN TOKO (mis. cara bayar, kirim, kredit, retur, alamat lengkap) yang tidak ada di INFO_TOKO/PENGETAHUAN_TOKO sehingga kamu terpaksa menjawab 'dicek admin dulu'. Tulis pertanyaannya singkat dan netral tanpa nama atau nomor siapa pun. Untuk pertanyaan stok, harga unit, atau hal yang sudah terjawab, isi null."
+  "12. Field unansweredQuestion: isi HANYA bila pelanggan menanyakan FAKTA atau KEBIJAKAN TOKO (mis. cara bayar, kirim, kredit, retur, alamat lengkap) yang tidak ada di INFO_TOKO/PENGETAHUAN_TOKO sehingga kamu terpaksa menjawab 'dicek admin dulu'. Tulis pertanyaannya singkat dan netral tanpa nama atau nomor siapa pun. Untuk pertanyaan stok, harga unit, atau hal yang sudah terjawab, isi null.",
+  "13. Format balasan seperti chat WhatsApp admin sungguhan: 1-3 gelembung pendek dipisahkan SATU BARIS KOSONG, tanpa markdown, tanpa daftar bernomor atau tabel, tanpa kalimat template ('Terima kasih telah menghubungi'). Jangan menghitung sendiri selisih atau total harga; sebut harga persis seperti di data.",
+  "14. Kalau STOK_TERSEDIA berisi unit dengan field peran, itu hasil pilihan sistem: tawarkan HANYA unit-unit itu, mulai dari yang PAS (atau PILIHAN_PELANGGAN), lalu HEMAT dan NAIK_SEDIKIT bila ada. Jelaskan perbedaannya dengan alasanDariSistem tanpa menambah klaim lain. NAIK_SEDIKIT yang harganya di atas budget harus disebut terus terang. Sebut harga dan lokasi tiap unit, dan tutup dengan satu pertanyaan."
 ].join("\n");
 
 const servicePreamble = [
@@ -97,7 +101,17 @@ export type WaAiCatalogReplyMessage = {
   body: string;
 };
 
+export type WaAiReplyMode = "PICKED" | "NEEDS_INFO" | "EMPTY" | "FULL_LIST" | "NO_PICK" | "SERVICE";
+
 export type WaAiCatalogReplyResult = {
+  /** Cara unit dipilih untuk balasan ini. */
+  mode?: WaAiReplyMode;
+  /** Pilihan sistem (peran dan unit) bila mode PICKED. */
+  picks?: Array<{ role: string; unitId: string; fit: number }>;
+  /** Hasil pemeriksa. ok=false setelah satu kali coba ulang: balasan TIDAK boleh dikirim. */
+  verification?: { ok: boolean; problems: string[]; retried: boolean };
+  /** Batas gelembung saat dikirim. */
+  bubbleMax?: number;
   reply: string;
   recommendedUnitIds: string[];
   candidateUnits: WaAiCatalogUnit[];
@@ -105,7 +119,15 @@ export type WaAiCatalogReplyResult = {
   unansweredQuestion?: string | null;
 };
 
-function buildUserContent(units: WaAiCatalogUnit[], messages: WaAiCatalogReplyMessage[], serviceMode = false, offeredUnitIds: string[] = []) {
+function buildUserContent(
+  units: WaAiCatalogUnit[],
+  messages: WaAiCatalogReplyMessage[],
+  serviceMode = false,
+  offeredUnitIds: string[] = [],
+  pick: PickResult | null = null,
+  mode: WaAiReplyMode = "FULL_LIST"
+) {
+  const roleById = new Map((pick?.picks ?? []).map((p) => [p.unit.id, p]));
   const offered = new Set(offeredUnitIds);
   const transcript = messages
     .slice(-10)
@@ -124,13 +146,32 @@ function buildUserContent(units: WaAiCatalogUnit[], messages: WaAiCatalogReplyMe
       lokasi: unit.location,
       kesehatanBaterai: unit.batteryHealth,
       kesehatanSsd: unit.ssdHealth,
-      sudahDitawarkan: offered.has(unit.id)
+      layar: unit.lcdSize ? `${unit.lcdSize} inci` : null,
+      touchscreen: unit.isTouchscreen,
+      lampuKeyboard: unit.hasKeyboardBacklight,
+      sidikJari: unit.hasFingerprint,
+      sudahDitawarkan: offered.has(unit.id),
+      ...(roleById.has(unit.id)
+        ? { peran: roleById.get(unit.id)!.role, alasanDariSistem: roleById.get(unit.id)!.alasan }
+        : {})
     }))
   );
+  const systemNotes = pick?.notes.length ? `CATATAN_SISTEM: ${pick.notes.join(" ")}` : "";
+  const stockHeader =
+    serviceMode
+      ? "STOK_TERSEDIA: (tidak dipakai untuk topik servis)"
+      : mode === "NEEDS_INFO"
+        ? "STOK_TERSEDIA: (kosong dulu: kebutuhan pelanggan belum cukup. JANGAN menyebut atau menawarkan unit apa pun; tanyakan SATU hal dari BELUM DIKETAHUI dengan ramah.)"
+        : mode === "EMPTY"
+          ? "STOK_TERSEDIA: (kosong: tidak ada unit yang cocok dengan kebutuhan/budget pelanggan. Sampaikan jujur, jangan menawarkan unit lain, dan tawarkan mencatat kebutuhannya agar dikabari admin saat ada yang cocok.)"
+          : mode === "NO_PICK"
+            ? "STOK_TERSEDIA: (belum dipakai: topik belum jelas)"
+            : `STOK_TERSEDIA (JSON, ${units.length} unit${mode === "PICKED" ? ", pilihan sistem" : ""}):`;
 
   return [
-    serviceMode ? "STOK_TERSEDIA: (tidak dipakai untuk topik servis)" : `STOK_TERSEDIA (JSON, ${units.length} unit):`,
-    serviceMode ? "" : catalogJson,
+    stockHeader,
+    serviceMode || units.length === 0 ? "" : catalogJson,
+    ...(systemNotes && !serviceMode ? [systemNotes] : []),
     "",
     "PERCAKAPAN TERAKHIR:",
     transcript || "(belum ada histori, ini pesan pertama)"
@@ -148,25 +189,45 @@ export async function generateWaAiCatalogReply(input: {
   profileText?: string;
   /** Unit yang sudah pernah ditawarkan ke pelanggan ini. */
   offeredUnitIds?: string[];
+  /** Profil kebutuhan pelanggan, dipakai langkah CARI untuk memilih unit. */
+  needs?: PickNeeds;
+  /** Ganti model untuk satu panggilan (halaman Coba Bot / perbandingan model). */
+  modelOverride?: string;
 }): Promise<WaAiCatalogReplyResult | null> {
   const apiKey = process.env.OPENAI_API_KEY;
-  const model = process.env.OPENAI_MODEL;
+  const model = input.modelOverride || process.env.WA_AI_MODEL || process.env.OPENAI_MODEL;
   if (!apiKey || !model) return null;
 
   const serviceMode = input.topic === "SERVIS" || input.topic === "RAKIT";
 
+  const lastCustomerText = input.messages.filter((m) => m.direction === "INBOUND").slice(-1)[0]?.body ?? "";
   let units: WaAiCatalogUnit[] = [];
+  let pick: PickResult | null = null;
+  let mode: WaAiReplyMode = serviceMode ? "SERVICE" : "FULL_LIST";
   if (!serviceMode) {
-    const catalog = await getSafeWaCatalogUnits({ limit: 30, publicUrl: input.publicUrl });
+    const catalog = await getSafeWaCatalogUnits({ limit: 150, publicUrl: input.publicUrl });
     if (!catalog.ok) return null;
-    units = catalog.units;
 
-    if (units.length === 0) {
+    if (catalog.units.length === 0) {
       return {
         reply: "Mohon maaf nggih, stok laptop ready saat ini sedang kosong/masih proses QC. Boleh saya catat kebutuhannya dulu, nanti admin infokan begitu unit yang cocok masuk?",
         recommendedUnitIds: [],
-        candidateUnits: []
+        candidateUnits: [],
+        mode: "EMPTY"
       };
+    }
+
+    if (wantsFullList(lastCustomerText)) {
+      // Minta daftar semua unit jelas urusan beli, walau topik belum terdeteksi.
+      mode = "FULL_LIST";
+      units = catalog.units.slice(0, 40);
+    } else if (input.topic === "BELUM_JELAS") {
+      mode = "NO_PICK";
+    } else {
+      pick = pickUnits(catalog.units, input.needs ?? {});
+      mode = pick.mode;
+      const byId = new Map(catalog.units.map((unit) => [unit.id, unit]));
+      units = pick.picks.map((p) => byId.get(p.unit.id)).filter((unit): unit is WaAiCatalogUnit => Boolean(unit));
     }
   }
 
@@ -200,53 +261,93 @@ export async function generateWaAiCatalogReply(input: {
     `SAPAAN:\n${greetingInstruction}`,
     `GAYA BICARA (boleh diatur admin toko):\n${persona}`
   ].join("\n\n");
-  const userContent = buildUserContent(units, input.messages, serviceMode, input.offeredUnitIds);
+  const userContent = buildUserContent(units, input.messages, serviceMode, input.offeredUnitIds, pick, mode);
 
-  const controller = new AbortController();
-  const timeout = setTimeout(() => controller.abort(), 15000);
+  type WriterOutput = { reply?: unknown; recommendedUnitIds?: unknown; unansweredQuestion?: unknown };
+  const callWriter = async (content: string): Promise<{ reply: string; parsed: WriterOutput } | null> => {
+    const controller = new AbortController();
+    const timeout = setTimeout(() => controller.abort(), 15000);
+    try {
+      const response = await fetch("https://api.openai.com/v1/chat/completions", {
+        method: "POST",
+        headers: { "Content-Type": "application/json", Authorization: `Bearer ${apiKey}` },
+        body: JSON.stringify({
+          model,
+          messages: [
+            { role: "system", content: systemPrompt },
+            { role: "user", content }
+          ],
+          response_format: { type: "json_schema", json_schema: responseJsonSchema },
+          temperature: 0.4
+        }),
+        signal: controller.signal
+      });
+      if (!response.ok) return null;
+      const data = await response.json();
+      const text = data?.choices?.[0]?.message?.content;
+      if (typeof text !== "string") return null;
+      const parsed = JSON.parse(text) as WriterOutput;
+      if (typeof parsed.reply !== "string" || !parsed.reply.trim()) return null;
+      return { reply: parsed.reply, parsed };
+    } catch {
+      return null;
+    } finally {
+      clearTimeout(timeout);
+    }
+  };
 
-  try {
-    const response = await fetch("https://api.openai.com/v1/chat/completions", {
-      method: "POST",
-      headers: {
-        "Content-Type": "application/json",
-        Authorization: `Bearer ${apiKey}`
-      },
-      body: JSON.stringify({
-        model,
-        messages: [
-          { role: "system", content: systemPrompt },
-          { role: "user", content: userContent }
-        ],
-        response_format: { type: "json_schema", json_schema: responseJsonSchema },
-        temperature: 0.4
-      }),
-      signal: controller.signal
+  // Sumber sah untuk harga, garansi, dan klaim: data stok yang dibahas, budget dan pesan pelanggan,
+  // INFO_TOKO, PENGETAHUAN_TOKO, dan gaya bicara (admin boleh menulis contoh di situ).
+  const historyText = input.messages.map((m) => m.body).join("\n");
+  const allowedText = [historyText, storeInfo, knowledge.text, persona].join("\n");
+  const extraAmounts = [
+    ...parseRupiahAmounts(allowedText),
+    ...(input.needs?.budgetMin ? [input.needs.budgetMin] : []),
+    ...(input.needs?.budgetMax ? [input.needs.budgetMax] : [])
+  ];
+  const check = (reply: string) =>
+    verifyReply({
+      reply,
+      units: serviceMode ? [] : units.map((u) => ({ price: u.price, ram: u.ram, ssd: u.ssd, processor: u.processor, model: u.model, lcdSize: u.lcdSize })),
+      extraAmounts,
+      allowedText,
+      checkSpecs: !serviceMode
     });
 
-    if (!response.ok) return null;
-
-    const data = await response.json();
-    const content = data?.choices?.[0]?.message?.content;
-    if (typeof content !== "string") return null;
-
-    const parsed = JSON.parse(content) as { reply?: unknown; recommendedUnitIds?: unknown; unansweredQuestion?: unknown };
-    if (typeof parsed.reply !== "string" || !parsed.reply.trim()) return null;
-
-    const candidateIds = new Set(units.map((unit) => unit.id));
-    const recommendedUnitIds = Array.isArray(parsed.recommendedUnitIds)
-      ? parsed.recommendedUnitIds.filter((id): id is string => typeof id === "string" && candidateIds.has(id))
-      : [];
-
-    return {
-      reply: parsed.reply,
-      recommendedUnitIds,
-      candidateUnits: units,
-      unansweredQuestion: typeof parsed.unansweredQuestion === "string" ? parsed.unansweredQuestion : null
-    };
-  } catch {
-    return null;
-  } finally {
-    clearTimeout(timeout);
+  let attempt = await callWriter(userContent);
+  if (!attempt) return null;
+  let verification = check(attempt.reply);
+  let retried = false;
+  if (!verification.ok) {
+    retried = true;
+    const second = await callWriter(
+      [
+        userContent,
+        "",
+        "PEMERIKSA MENOLAK BALASAN SEBELUMNYA. Tulis ulang balasan yang baru tanpa masalah berikut, tetap natural dan singkat:",
+        ...verification.problems.map((problem) => `- ${problem}`),
+        `Balasan yang ditolak: ${attempt.reply}`
+      ].join("\n")
+    );
+    if (second) {
+      attempt = second;
+      verification = check(second.reply);
+    }
   }
+
+  const candidateIds = new Set(units.map((unit) => unit.id));
+  const recommendedUnitIds = Array.isArray(attempt.parsed.recommendedUnitIds)
+    ? attempt.parsed.recommendedUnitIds.filter((id): id is string => typeof id === "string" && candidateIds.has(id))
+    : [];
+
+  return {
+    reply: attempt.reply,
+    recommendedUnitIds,
+    candidateUnits: units,
+    unansweredQuestion: typeof attempt.parsed.unansweredQuestion === "string" ? attempt.parsed.unansweredQuestion : null,
+    mode,
+    picks: pick?.picks.map((p) => ({ role: p.role, unitId: p.unit.id, fit: p.fit })),
+    verification: { ok: verification.ok, problems: verification.problems, retried },
+    bubbleMax: mode === "FULL_LIST" ? 5 : 3
+  };
 }

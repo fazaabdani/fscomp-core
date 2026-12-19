@@ -21,6 +21,10 @@ run(process.execPath, [
   "lib/wa-ai-policy.ts",
   "lib/wa-ai-profile.ts",
   "lib/wa-ai-knowledge.ts",
+  "lib/wa-ai-pick.ts",
+  "lib/wa-ai-compose.ts",
+  "lib/wa-ai-followup-rules.ts",
+  "lib/wa-ai-report.ts",
   "--target",
   "ES2022",
   "--module",
@@ -36,6 +40,14 @@ run(process.execPath, [
 const policyModule = await import(pathToFileURL(join(tempDir, "wa-ai-policy.js")).href);
 const profileModule = await import(pathToFileURL(join(tempDir, "wa-ai-profile.js")).href);
 const knowledgeModule = await import(pathToFileURL(join(tempDir, "wa-ai-knowledge.js")).href);
+const pickModule = await import(pathToFileURL(join(tempDir, "wa-ai-pick.js")).href);
+const composeModule = await import(pathToFileURL(join(tempDir, "wa-ai-compose.js")).href);
+const { parseRamGb, parseSsdGb, cpuScore, fitScore, pickUnits, wantsFullList } = pickModule;
+const { splitBubbles, typingDelayMs, parseRupiahAmounts, verifyReply } = composeModule;
+const followModule = await import(pathToFileURL(join(tempDir, "wa-ai-followup-rules.js")).href);
+const reportModule = await import(pathToFileURL(join(tempDir, "wa-ai-report.js")).href);
+const { bucketOf, budgetGap, canonicalPhone, conversionBySource } = reportModule;
+const { isFollowUpQuietTime, wibHour, detectFollowUpRefusal, followUpCooldownMs, maxFollowUpsPerSweep } = followModule;
 const {
   parseTriggers,
   isKnowledgeActive,
@@ -573,6 +585,200 @@ test("belum terjawab: pertanyaan semakna digabung lewat kemiripan, yang beda mak
   assert.equal(findSimilarQuestionKey(k("apakah ada garansi perpanjangan"), [k("bisa cod"), k("ada garansi perpanjangan ya")]), k("ada garansi perpanjangan ya"));
   assert.equal(findSimilarQuestionKey(k("bisa tukar tambah laptop lama"), [k("bisa kredit atau cicilan")]), null);
   assert.equal(knowledgeCategoryLabel("ASAL"), "Lainnya");
+});
+
+const mk = (id, over = {}) => ({
+  id, nomorUnit: id, model: "ASUS Vivobook", processor: "Intel Core i5-8250U", ram: "8GB", ssd: "256GB SSD",
+  price: 3_500_000, location: "Wiradesa", batteryHealth: 85, ssdHealth: 95, lcdSize: "14", isTouchscreen: false,
+  hasKeyboardBacklight: false, hasFingerprint: false, isFeatured: false, ...over
+});
+const stock = [
+  mk("hemat", { price: 2_600_000, ram: "4GB", ssd: "128GB SSD", processor: "Intel Core i3-7020U" }),
+  mk("pas", { price: 3_900_000 }),
+  mk("naik", { price: 4_600_000, ram: "16GB", ssd: "512GB SSD", processor: "Intel Core i7-8550U" }),
+  mk("mahal", { price: 9_000_000, ram: "32GB", ssd: "1TB SSD", processor: "Intel Core i9-12900H" }),
+  mk("lenovo", { id: "lenovo", model: "Lenovo ThinkPad T480", price: 3_800_000, isTouchscreen: true })
+];
+
+test("CARI: parser spesifikasi membaca RAM, SSD, dan prosesor", () => {
+  assert.equal(parseRamGb("16 GB DDR4"), 16);
+  assert.equal(parseSsdGb("1TB SSD"), 1000);
+  assert.equal(parseSsdGb("512GB NVMe"), 512);
+  assert.ok(cpuScore("Intel Core i7-1165G7") > cpuScore("Intel Core i5-8250U"));
+  assert.ok(cpuScore("Intel Core i5-8250U") > cpuScore("Intel Core i3-7020U"));
+  assert.ok(cpuScore("AMD Ryzen 5 3500U") > cpuScore("Intel Celeron N4020"));
+  assert.equal(cpuScore("tidak dikenal"), 0);
+});
+
+test("CARI: tanpa kebutuhan sama sekali bot bertanya dulu, tidak menawar unit sembarang", () => {
+  const r = pickUnits(stock, {});
+  assert.equal(r.mode, "NEEDS_INFO");
+  assert.equal(r.picks.length, 0);
+});
+
+test("CARI: budget 4 juta memilih PAS di dalam budget, HEMAT lebih murah, NAIK_SEDIKIT sedikit di atas", () => {
+  const r = pickUnits(stock, { budgetMax: 4_000_000, usage: ["kuliah"] });
+  assert.equal(r.mode, "PICKED");
+  const byRole = Object.fromEntries(r.picks.map((p) => [p.role, p.unit.id]));
+  assert.ok(r.picks.length >= 2 && r.picks.length <= 3);
+  assert.ok(["pas", "lenovo"].includes(byRole.PAS), "PAS di dalam budget");
+  assert.ok(r.picks.find((p) => p.role === "PAS").unit.price <= 4_000_000);
+  if (byRole.HEMAT) assert.ok(r.picks.find((p) => p.role === "HEMAT").unit.price < r.picks.find((p) => p.role === "PAS").unit.price);
+  assert.equal(byRole.NAIK_SEDIKIT, "naik");
+  assert.ok(!r.picks.some((p) => p.unit.id === "mahal"), "unit jauh di atas budget tidak ditawarkan");
+  assert.ok(new Set(r.picks.map((p) => p.unit.id)).size === r.picks.length, "tidak ada unit ganda");
+});
+
+test("CARI: pemakaian berat (gaming) menaikkan spesifikasi, bukan sekadar yang termurah", () => {
+  const r = pickUnits(stock, { budgetMax: 5_000_000, usage: ["gaming"] });
+  assert.equal(r.picks.find((p) => p.role === "PAS").unit.id, "naik");
+});
+
+test("CARI: unit yang sudah pernah ditawarkan dihindari bila ada alternatif", () => {
+  const r = pickUnits(stock, { budgetMax: 4_000_000, usage: ["kuliah"], offeredUnitIds: ["pas"] });
+  assert.notEqual(r.picks.find((p) => p.role === "PAS").unit.id, "pas");
+  const only = pickUnits([mk("pas")], { budgetMax: 4_000_000, offeredUnitIds: ["pas"] });
+  assert.equal(only.picks[0].unit.id, "pas");
+  assert.equal(only.picks[0].sudahDitawarkan, true);
+});
+
+test("CARI: touchscreen dan merek jadi penyaring, dan jujur bila tidak ada", () => {
+  const touch = pickUnits(stock, { budgetMax: 4_500_000, touchscreen: true });
+  assert.deepEqual(touch.picks.map((p) => p.unit.id), ["lenovo"]);
+  const none = pickUnits(stock.filter((u) => u.id !== "lenovo"), { budgetMax: 4_500_000, touchscreen: true });
+  assert.ok(none.notes.some((n) => /touchscreen/i.test(n)));
+  const brand = pickUnits(stock, { budgetMax: 4_500_000, brands: ["ThinkPad"] });
+  assert.equal(brand.picks[0].unit.id, "lenovo");
+  const noBrand = pickUnits(stock, { budgetMax: 4_500_000, brands: ["Dell"] });
+  assert.ok(noBrand.notes.some((n) => /Dell/.test(n)));
+});
+
+test("CARI: budget terlalu kecil memberi EMPTY dengan catatan, unit tertanya dari katalog jadi fokus", () => {
+  const empty = pickUnits(stock, { budgetMax: 1_000_000 });
+  assert.equal(empty.mode === "EMPTY" || empty.picks.length === 0 || empty.picks.every((p) => p.role === "NAIK_SEDIKIT"), true);
+  assert.ok(empty.notes.some((n) => /budget/i.test(n)));
+  const interest = pickUnits(stock, { interestUnit: "naik", budgetMax: 5_000_000 });
+  assert.equal(interest.picks[0].role, "PILIHAN_PELANGGAN");
+  assert.equal(interest.picks[0].unit.id, "naik");
+});
+
+test("CARI: permintaan daftar lengkap terdeteksi", () => {
+  assert.equal(wantsFullList("kasih list lengkap dong"), true);
+  assert.equal(wantsFullList("ada semua unit?"), true);
+  assert.equal(wantsFullList("ada laptop kuliah?"), false);
+  const f = fitScore(stock[1], { usage: ["kuliah"], budgetMax: 4_000_000 });
+  assert.ok(f.score > 0 && f.alasan.length > 0);
+});
+
+test("KIRIM: balasan dipecah jadi gelembung, batas tiga, kalimat panjang dibelah", () => {
+  assert.deepEqual(splitBubbles("Halo kak!\n\nIni pilihannya.\n\nMau dicek?"), ["Halo kak!", "Ini pilihannya.", "Mau dicek?"]);
+  assert.equal(splitBubbles("a\n\nb\n\nc\n\nd\n\ne").length, 3);
+  assert.deepEqual(splitBubbles("   "), []);
+  const long = Array.from({ length: 12 }, (_, i) => `Kalimat nomor ${i} berisi penjelasan cukup panjang.`).join(" ");
+  const parts = splitBubbles(long);
+  assert.equal(parts.length, 2);
+  assert.ok(parts.every((p) => p.length > 0));
+  assert.ok(typingDelayMs("hi") >= 900 && typingDelayMs("x".repeat(500)) <= 4500);
+});
+
+test("PERIKSA: nominal rupiah dibaca dari berbagai tulisan", () => {
+  assert.deepEqual(parseRupiahAmounts("harganya 4,5 jt atau Rp 3.900.000, servis 150rb").sort((a, b) => a - b), [150000, 3900000, 4500000]);
+  assert.deepEqual(parseRupiahAmounts("RAM 8GB, tahun 2020"), []);
+});
+
+const verifyBase = {
+  units: [{ price: 3_900_000, ram: "8GB", ssd: "256GB SSD", processor: "Intel Core i5-8250U", model: "ASUS Vivobook", lcdSize: "14" }],
+  extraAmounts: [4_000_000],
+  allowedText: "Garansi hardware 3 minggu, software 3 bulan."
+};
+
+test("PERIKSA: balasan jujur lolos", () => {
+  const r = verifyReply({ ...verifyBase, reply: "Ada ASUS Vivobook i5 RAM 8GB SSD 256GB, harganya 3,9 jt. Garansi hardware 3 minggu ya kak. Stok fisiknya dicek admin dulu." });
+  assert.deepEqual(r, { ok: true, problems: [] });
+});
+
+test("PERIKSA: harga, spesifikasi, garansi, dan janji karangan ditolak", () => {
+  const bad = (reply) => verifyReply({ ...verifyBase, reply });
+  assert.equal(bad("Harganya 2,9 jt aja kak").ok, false, "harga tidak ada di data");
+  assert.equal(bad("Ini RAM 16GB kak").ok, false, "RAM tidak sesuai unit");
+  assert.equal(bad("Pakai Core i7 kencang").ok, false, "prosesor tidak sesuai");
+  assert.equal(bad("Layarnya 15.6 inci").ok, false, "layar tidak sesuai");
+  assert.equal(bad("Garansi 1 tahun kak").ok, false, "garansi tidak sesuai");
+  assert.equal(bad("Stoknya pasti ready kak").ok, false, "janji stok");
+  assert.equal(bad("Bisa kurang kok kak").ok, false, "janji nego");
+  assert.equal(bad("Ada diskon spesial").ok, false, "diskon tidak tertulis");
+  assert.equal(verifyReply({ ...verifyBase, allowedText: verifyBase.allowedText + " Diskon casing 10 persen.", reply: "Ada diskon casing kak" }).ok, true, "diskon yang tertulis boleh");
+  assert.equal(bad("Budget 4 jt ya kak, oke").ok, true, "angka budget pelanggan boleh diulang");
+  assert.equal(verifyReply({ units: [], extraAmounts: [], allowedText: "", reply: "Upgrade RAM jadi 16GB bisa kak, biaya dicek dulu" }).ok, true, "mode servis: spek umum tidak diperiksa");
+});
+
+test("follow-up: hanya di jam wajar 09.00-20.00 WIB", () => {
+  assert.equal(wibHour(new Date("2026-12-19T02:00:00Z")), 9);
+  assert.equal(isFollowUpQuietTime(new Date("2026-12-19T01:59:00Z")), true, "08.59 WIB");
+  assert.equal(isFollowUpQuietTime(new Date("2026-12-19T02:00:00Z")), false, "09.00 WIB");
+  assert.equal(isFollowUpQuietTime(new Date("2026-12-19T12:59:00Z")), false, "19.59 WIB");
+  assert.equal(isFollowUpQuietTime(new Date("2026-12-19T13:00:00Z")), true, "20.00 WIB");
+  assert.equal(isFollowUpQuietTime(new Date("2026-12-19T18:00:00Z")), true, "01.00 WIB");
+});
+
+test("follow-up: penolakan pelanggan dikenali, OPT_OUT lebih kuat dari DONE", () => {
+  assert.equal(detectFollowUpRefusal(["sudah beli di tempat lain kak"]), "DONE");
+  assert.equal(detectFollowUpRefusal(["ga jadi deh, makasih"]), "DONE");
+  assert.equal(detectFollowUpRefusal(["udah dapat laptop"]), "DONE");
+  assert.equal(detectFollowUpRefusal(["tolong jangan hubungi lagi ya"]), "OPT_OUT");
+  assert.equal(detectFollowUpRefusal(["stop dong"]), "OPT_OUT");
+  assert.equal(detectFollowUpRefusal(["sudah beli. jangan chat lagi"]), "OPT_OUT");
+  assert.equal(detectFollowUpRefusal(["ada laptop kuliah budget 4 jt?", "boleh lihat fotonya"]), null);
+  assert.equal(detectFollowUpRefusal(["nanti saya kabari ya kak"]), null);
+  assert.equal(followUpCooldownMs, 72 * 3600 * 1000);
+  assert.ok(maxFollowUpsPerSweep <= 5);
+});
+
+test("pemeriksa: nominal tanpa spasi setelah Rp tetap terbaca", () => {
+  assert.deepEqual(parseRupiahAmounts("harga Rp1.000.000 saja"), [1000000]);
+  assert.deepEqual(parseRupiahAmounts("Rp 3.900.000 dan rp4.500.000"), [3900000, 4500000]);
+  assert.deepEqual(parseRupiahAmounts("3.900.000"), [3900000]);
+  assert.deepEqual(parseRupiahAmounts("Rp.2.500.000"), [2500000]);
+  const check = verifyReply({ reply: "Kasih Rp1.000.000 ya kak.", units: [], extraAmounts: [], allowedText: "", checkSpecs: false });
+  assert.equal(check.ok, false);
+});
+
+test("ringkasan: pita budget dan celah stok", () => {
+  assert.equal(bucketOf(4_000_000).id, "b4", "batas bawah masuk pita atas");
+  assert.equal(bucketOf(3_999_999).id, "b3");
+  assert.equal(bucketOf(0), null);
+  const rows = budgetGap([4_000_000, 4_500_000, 4_800_000, 2_500_000], [4_100_000, 2_600_000, 2_700_000]);
+  const b4 = rows.find((r) => r.bucket.id === "b4");
+  assert.equal(b4.demand, 3);
+  assert.equal(b4.stock, 1);
+  assert.equal(b4.gap, true, "3 peminat, 1 stok: kurang dari separuh");
+  const b2 = rows.find((r) => r.bucket.id === "b2");
+  assert.equal(b2.gap, false, "1 peminat, 2 stok: cukup");
+  assert.equal(rows.find((r) => r.bucket.id === "b6").gap, false, "tanpa peminat bukan celah");
+});
+
+test("ringkasan: nomor dinormalkan dan konversi per sumber hanya hitung nota setelah chat", () => {
+  assert.equal(canonicalPhone("0816-660056"), "62816660056");
+  assert.equal(canonicalPhone("+62 816 660056"), "62816660056");
+  assert.equal(canonicalPhone("816660056"), "62816660056");
+  assert.equal(canonicalPhone(null), "");
+  const chatAt = new Date("2026-12-10T03:00:00Z");
+  const rows = conversionBySource(
+    [
+      { phone: "628111", source: "IKLAN_META", firstChatAt: chatAt },
+      { phone: "628222", source: "IKLAN_META", firstChatAt: chatAt },
+      { phone: "628333", source: null, firstChatAt: chatAt }
+    ],
+    [
+      { phone: "08111", soldAt: new Date("2026-12-11T03:00:00Z") },
+      { phone: "08222", soldAt: new Date("2026-12-01T03:00:00Z") }
+    ]
+  );
+  const meta = rows.find((r) => r.source === "IKLAN_META");
+  assert.equal(meta.chats, 2);
+  assert.equal(meta.bought, 1, "nota sebelum chat tidak dihitung");
+  assert.equal(meta.rate, 0.5);
+  assert.equal(rows.find((r) => r.source === "BELUM_DIKETAHUI").chats, 1);
 });
 
 await rm(tempDir, { recursive: true, force: true });

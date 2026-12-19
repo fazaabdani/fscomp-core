@@ -26,6 +26,9 @@ import {
 } from "./wa-ai-policy";
 import { understandWaMessage } from "./wa-ai-understand";
 import { sendFonnteMessage } from "./fonnte-client";
+import { splitBubbles, typingDelayMs } from "./wa-ai-compose";
+import { generateWaAiAdminSuggestion, wantsSuggestion } from "./wa-ai-suggest";
+import { sendTelegramLead, telegramLeadConfigured } from "./telegram";
 import {
   addOfferedUnits,
   combineUnderstanding,
@@ -46,9 +49,11 @@ import {
   waAiBookingBridgeMessage,
   waAiCatalogErrorMessage,
   waAiGeneralServiceBridgeMessage,
-  waAiOutsideHoursMessage
+  waAiOutsideHoursMessage,
+  waAiVerifyFailedMessage
 } from "./wa-ai-responses";
 import {
+  escapeTelegramHtml,
   formatWaAiTelegramMessage,
   shouldSendWaAiTelegram,
   waAiTelegramDedupeKey
@@ -128,7 +133,83 @@ async function readPreviousTopic(
   return topicValues.find((value) => value === topic) ?? null;
 }
 
-type DraftResult = { text: string; offeredUnitIds: string[]; unansweredQuestion?: string | null };
+type DraftResult = {
+  text: string;
+  offeredUnitIds: string[];
+  unansweredQuestion?: string | null;
+  bubbleMax?: number;
+  /** Ringkasan cara balasan disusun (mode CARI, pilihan, hasil pemeriksa) untuk log. */
+  composed?: { mode?: string; picks?: Array<{ role: string; unitId: string }>; retried?: boolean };
+  /** Pemeriksa menolak balasan (setelah coba ulang): teks sudah diganti pesan aman, percakapan diserahkan ke admin. */
+  verifyFailed?: { problems: string[] };
+};
+
+const sleep = (ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms));
+
+/**
+ * Kirim notifikasi admin langsung ke Telegram dari Core (butuh TELEGRAM_BOT_TOKEN dan
+ * TELEGRAM_LEAD_CHAT_ID). Bila belum dikonfigurasi, antrean WaTelegramNotificationLog tetap QUEUED
+ * seperti dulu. Tidak pernah melempar error.
+ */
+async function sendAdminTelegram(text: string, dedupeKey: string | null): Promise<boolean> {
+  if (!text || !telegramLeadConfigured()) return false;
+  try {
+    const ok = await sendTelegramLead(escapeTelegramHtml(text));
+    if (ok && dedupeKey) {
+      await prisma.waTelegramNotificationLog.updateMany({ where: { dedupeKey }, data: { status: "SENT", sentAt: new Date() } });
+    }
+    return ok;
+  } catch {
+    return false;
+  }
+}
+
+/** Balasan ditolak pemeriksa dua kali: serahkan percakapan ke admin dan beri tahu lewat Telegram. */
+async function handleVerifyFailure(input: {
+  conversationId: string;
+  customer: { name: string | null };
+  phone: string;
+  problems: string[];
+  lastMessage: string;
+  profileLine: string;
+  now: Date;
+}) {
+  const conversation = await prisma.waConversation.update({
+    where: { id: input.conversationId },
+    data: { status: "WAITING_ADMIN" },
+    select: { leadScore: true, riskLevel: true }
+  });
+  await prisma.waAiEventLog.create({
+    data: {
+      conversationId: input.conversationId,
+      eventType: "WA_REPLY_VERIFY_FAILED",
+      status: "FAILED",
+      reason: "verification_rejected_twice",
+      payload: { problems: input.problems }
+    }
+  });
+  const dedupeKey = waAiTelegramDedupeKey({
+    conversationId: input.conversationId,
+    eventType: "WAITING_ADMIN",
+    bucket: input.now.toISOString().slice(0, 13)
+  });
+  await prisma.waTelegramNotificationLog.upsert({
+    where: { dedupeKey },
+    update: { status: "QUEUED" },
+    create: { conversationId: input.conversationId, eventType: "WAITING_ADMIN", dedupeKey, status: "QUEUED" }
+  });
+  const text = formatWaAiTelegramMessage({
+    customerName: input.customer.name,
+    phone: input.phone,
+    leadScore: conversation.leadScore,
+    riskLevel: conversation.riskLevel,
+    intent: "BALASAN_DITAHAN",
+    needs: input.profileLine,
+    lastMessage: input.lastMessage,
+    summary: `Balasan AI ditahan pemeriksa: ${input.problems.join(" ")}`
+  });
+  await sendAdminTelegram(text, dedupeKey);
+}
 
 async function responseDraft(input: {
   action: string;
@@ -142,9 +223,10 @@ async function responseDraft(input: {
   storeOpen: boolean;
   profileText?: string;
   offeredUnitIds?: string[];
+  needs?: WaCustomerProfile;
 }): Promise<DraftResult> {
   const closed = !input.storeOpen;
-  const plain = (text: string): DraftResult => ({ text, offeredUnitIds: [] });
+  const plain = (text: string): DraftResult => ({ text, offeredUnitIds: [], bubbleMax: 1 });
 
   if (input.action === "BLOCK_AI") return plain("");
 
@@ -168,13 +250,29 @@ async function responseDraft(input: {
       preferredGreeting: input.preferredGreeting,
       topic: input.topic,
       profileText: input.profileText,
-      offeredUnitIds: input.offeredUnitIds
+      offeredUnitIds: input.offeredUnitIds,
+      needs: input.needs
     });
     if (generated) {
+      if (generated.verification && !generated.verification.ok) {
+        return {
+          text: waAiVerifyFailedMessage({ closed }),
+          offeredUnitIds: [],
+          bubbleMax: 1,
+          verifyFailed: { problems: generated.verification.problems },
+          composed: { mode: generated.mode, retried: generated.verification.retried }
+        };
+      }
       return {
         text: generated.reply,
         offeredUnitIds: generated.recommendedUnitIds,
-        unansweredQuestion: generated.unansweredQuestion ?? null
+        unansweredQuestion: generated.unansweredQuestion ?? null,
+        bubbleMax: generated.bubbleMax,
+        composed: {
+          mode: generated.mode,
+          picks: generated.picks?.map((p) => ({ role: p.role, unitId: p.unitId })),
+          retried: generated.verification?.retried
+        }
       };
     }
     if (serviceMode) return plain(waAiGeneralServiceBridgeMessage({ closed }));
@@ -534,12 +632,14 @@ export async function processWaConversationReply(
           })
         : "";
 
+      let telegramDedupeKey: string | null = null;
       if (shouldNotify) {
         const dedupeKey = waAiTelegramDedupeKey({
           conversationId,
           eventType: notifyEventType,
           bucket: now.toISOString().slice(0, 13)
         });
+        telegramDedupeKey = dedupeKey;
         await tx.waTelegramNotificationLog.upsert({
           where: { dedupeKey },
           update: { status: "QUEUED" },
@@ -562,6 +662,7 @@ export async function processWaConversationReply(
         riskLevel,
         shouldNotify,
         telegramText,
+        telegramDedupeKey,
         recentMessages: recent.slice(0, 10).reverse()
       };
     });
@@ -570,6 +671,9 @@ export async function processWaConversationReply(
       await release();
       return { ok: true, skipped: true, reason: "nothing_pending" };
     }
+
+    // Beri tahu admin lebih dulu, tanpa menunggu AI menyusun jawaban. Hanya bila Telegram dikonfigurasi di Core.
+    if (result.shouldNotify) await sendAdminTelegram(result.telegramText, result.telegramDedupeKey);
 
     const draft = await responseDraft({
       action: result.decision.action,
@@ -585,7 +689,8 @@ export async function processWaConversationReply(
         returningCustomer: result.past ? { purchases: result.past.purchases } : null,
         mood: result.mood
       }),
-      offeredUnitIds: result.profile.offeredUnitIds
+      offeredUnitIds: result.profile.offeredUnitIds,
+      needs: result.profile
     });
     const draftReply = draft.text;
 
@@ -615,6 +720,22 @@ export async function processWaConversationReply(
         if (draft.unansweredQuestion) {
           await recordUnansweredQuestion({ question: draft.unansweredQuestion, conversationId });
         }
+        if (draft.composed) {
+          await prisma.waAiEventLog.create({
+            data: { conversationId, eventType: "WA_REPLY_COMPOSED", status: "INFO", payload: draft.composed as Prisma.InputJsonValue }
+          });
+        }
+        if (draft.verifyFailed) {
+          await handleVerifyFailure({
+            conversationId,
+            customer: result.customer,
+            phone: result.conversation.phone,
+            problems: draft.verifyFailed.problems,
+            lastMessage: result.recentMessages.filter((m) => m.direction === "INBOUND").slice(-1)[0]?.body ?? "-",
+            profileLine: profileSummaryLine(result.profile),
+            now
+          });
+        }
         if (draft.offeredUnitIds.length > 0) {
           const withOffered: WaCustomerProfile = addOfferedUnits(result.profile, draft.offeredUnitIds, now);
           await prisma.waCustomer.update({
@@ -623,7 +744,16 @@ export async function processWaConversationReply(
           });
         }
         if (options.deliver === "fonnte") {
-          delivered = await sendFonnteMessage({ target: result.conversation.phone, message: draftReply });
+          const bubbles = splitBubbles(draftReply, draft.bubbleMax ?? 3);
+          delivered = true;
+          for (let i = 0; i < bubbles.length; i += 1) {
+            if (i > 0) await sleep(typingDelayMs(bubbles[i]));
+            const ok = await sendFonnteMessage({ target: result.conversation.phone, message: bubbles[i] });
+            if (!ok) {
+              delivered = false;
+              break;
+            }
+          }
           await prisma.waAiEventLog.create({
             data: {
               conversationId,
@@ -633,6 +763,32 @@ export async function processWaConversationReply(
             }
           });
         }
+      }
+    }
+
+    // MODE SARAN: nego/komplain/garansi/pembayaran/refund diserahkan ke admin, tapi bot menyiapkan
+    // draf balasan. Draf hanya disimpan sebagai event dan dikirim admin lewat dashboard.
+    if (!superseded && result.decision.action !== "AUTO_REPLY" && wantsSuggestion(result.intent)) {
+      try {
+        const suggestion = await generateWaAiAdminSuggestion({
+          intent: result.intent,
+          messages: result.recentMessages,
+          customerName: result.customer.name,
+          now
+        });
+        if (suggestion) {
+          await prisma.waAiEventLog.create({
+            data: {
+              conversationId,
+              eventType: "WA_REPLY_SUGGESTION",
+              status: "INFO",
+              reason: result.intent,
+              payload: { text: suggestion.text, intent: result.intent }
+            }
+          });
+        }
+      } catch {
+        // Saran bersifat bonus: kegagalannya tidak boleh mengganggu alur utama.
       }
     }
 

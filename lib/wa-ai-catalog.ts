@@ -14,6 +14,11 @@ export type WaAiCatalogUnit = {
   detailUrl: string;
   batteryHealth: number | null;
   ssdHealth: number | null;
+  lcdSize: string | null;
+  isTouchscreen: boolean;
+  hasKeyboardBacklight: boolean;
+  hasFingerprint: boolean;
+  isFeatured: boolean;
 };
 
 export type WaAiCatalogResult =
@@ -31,7 +36,7 @@ export async function getSafeWaCatalogUnits(input: {
 } = {}): Promise<WaAiCatalogResult> {
   try {
     const publicUrl = input.publicUrl ?? process.env.CORE_PUBLIC_URL ?? "https://core.fscomp.id";
-    const limit = Math.min(Math.max(input.limit ?? 8, 1), 20);
+    const limit = Math.min(Math.max(input.limit ?? 8, 1), 200);
     const query = normalizeSearch(input.query ?? "");
 
     const qcHarianSelect = {
@@ -82,7 +87,12 @@ export async function getSafeWaCatalogUnits(input: {
         location: formatWaLocation(unit.stockLocation),
         detailUrl: `${publicUrl}/unit/${unit.id}`,
         batteryHealth: unit.batteryHealth,
-        ssdHealth: unit.ssdHealth
+        ssdHealth: unit.ssdHealth,
+        lcdSize: unit.lcdSize,
+        isTouchscreen: unit.isTouchscreen,
+        hasKeyboardBacklight: unit.hasKeyboardBacklight,
+        hasFingerprint: unit.hasFingerprint,
+        isFeatured: unit.isFeatured
       }));
 
     return { ok: true, units };

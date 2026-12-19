@@ -48,3 +48,8 @@ export function waAiGeneralServiceBridgeMessage(input: { closed?: boolean } = {}
 export function formatWaLocation(location: SaleLocation | string) {
   return location === "KAJEN" ? "Kajen" : "Wiradesa";
 }
+
+/** Dikirim saat balasan AI ditahan pemeriksa (harga/spek/janji tidak cocok dengan data): jangan menebak, serahkan ke admin. */
+export function waAiVerifyFailedMessage(input: { closed?: boolean } = {}) {
+  return "Siap nggih Kak, biar infonya tepat dan tidak keliru, saya minta admin yang lanjut bantu ya." + closedNote(input.closed);
+}

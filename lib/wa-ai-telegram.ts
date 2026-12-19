@@ -70,3 +70,8 @@ export function formatWaAiTelegramMessage(input: WaAiTelegramNotification) {
     "Aksi      : Buka percakapan dan ambil alih jika perlu."
   ].join("\n");
 }
+
+/** Telegram memakai parse_mode HTML: karakter khusus pada isi chat harus di-escape. */
+export function escapeTelegramHtml(text: string) {
+  return text.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;");
+}

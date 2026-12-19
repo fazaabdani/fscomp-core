@@ -407,3 +407,42 @@ export async function sendManualFollowUpAction(conversationId: string) {
   revalidatePath("/wa-ai");
   redirect(`/wa-ai?success=${sent ? "followup-sent" : "followup-send-failed"}`);
 }
+
+
+/** Kirim draf saran (boleh sudah diubah admin) ke pelanggan. Admin otomatis mengambil alih percakapan. */
+export async function sendWaSuggestionAction(eventId: string, formData: FormData) {
+  const currentUser = await requireRole(["admin", "sales"]);
+  if (!entityId.safeParse(eventId).success) redirect("/wa-ai?error=invalid-input");
+  const text = String(formData.get("text") ?? "").trim();
+  if (text.length < 2 || text.length > 1000) redirect("/wa-ai?error=invalid-input");
+
+  const event = await prisma.waAiEventLog.findUnique({
+    where: { id: eventId },
+    select: { id: true, eventType: true, conversationId: true, payload: true, conversation: { select: { phone: true } } }
+  });
+  if (!event || event.eventType !== "WA_REPLY_SUGGESTION" || !event.conversation || !event.conversationId) redirect("/wa-ai?error=not-found");
+  const conversationId: string = event.conversationId;
+  const payload = (event.payload && typeof event.payload === "object" ? event.payload : {}) as Record<string, unknown>;
+  if (payload.sentAt) redirect("/wa-ai?error=invalid-input");
+
+  const sent = await sendFonnteMessage({ target: event.conversation.phone, message: text });
+  if (!sent) redirect("/wa-ai?error=followup-failed");
+
+  await prisma.$transaction([
+    prisma.waMessage.create({ data: { conversationId, direction: "ADMIN_OUTBOUND", body: text } }),
+    prisma.waConversation.update({
+      where: { id: conversationId },
+      data: { status: "WAITING_ADMIN", aiTakeoverAllowed: false, lastAdminResponseAt: new Date() }
+    }),
+    prisma.waAiEventLog.update({
+      where: { id: event.id },
+      data: { payload: { ...payload, sentAt: new Date().toISOString(), sentBy: currentUser.username, edited: text !== payload.text } }
+    }),
+    prisma.waAiEventLog.create({
+      data: { conversationId, eventType: "ADMIN_SUGGESTION_SENT", status: "SENT", reason: `sent_by_${currentUser.username}` }
+    })
+  ]);
+
+  revalidatePath("/wa-ai");
+  redirect("/wa-ai?success=suggestion-sent");
+}
