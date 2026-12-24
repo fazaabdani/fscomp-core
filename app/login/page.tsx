@@ -3,6 +3,10 @@ import Link from "next/link";
 import { getCurrentUser } from "@/lib/session";
 import { loginAction, logoutAction } from "./actions";
 
+// Halaman login staf tidak untuk mesin pencari. /login sengaja TIDAK dilarang di robots.ts,
+// karena Google harus bisa membukanya untuk melihat tanda noindex ini.
+export const metadata = { robots: { index: false } };
+
 export default async function LoginPage({ searchParams }: { searchParams?: { error?: string } }) {
   const currentUser = await getCurrentUser();
 
