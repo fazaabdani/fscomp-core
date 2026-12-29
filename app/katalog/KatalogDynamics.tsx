@@ -3,6 +3,25 @@
 import { useEffect } from "react";
 
 export function KatalogDynamics({ navigationKey }: { navigationKey: string }) {
+  // Tinggi header yang menempel, dipakai bar pencarian & filter di HP supaya tidak tertutup.
+  useEffect(() => {
+    // Pembeli memakai .topbar; staf dengan menu samping memakai .sidebarMobileBar di HP.
+    const header = document.querySelector<HTMLElement>(".topbar, .sidebarMobileBar");
+    if (!header) return;
+    const root = document.documentElement;
+    const update = () => {
+      const stuck = ["sticky", "fixed"].includes(window.getComputedStyle(header).position);
+      root.style.setProperty("--catalog-header-h", `${stuck ? header.offsetHeight : 0}px`);
+    };
+    update();
+    const observer = new ResizeObserver(update);
+    observer.observe(header);
+    return () => {
+      observer.disconnect();
+      root.style.removeProperty("--catalog-header-h");
+    };
+  }, []);
+
   // Tema "Nyaman" di desktop lebar: filter di sidebar langsung diterapkan begitu pilihan diganti,
   // tanpa perlu menekan "Terapkan". Di HP (drawer) tetap manual supaya bisa memilih beberapa
   // filter sekaligus sebelum drawer menutup.

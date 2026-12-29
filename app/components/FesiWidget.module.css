@@ -11,6 +11,12 @@
   font-family: var(--font-inter), Inter, Arial, Helvetica, sans-serif;
 }
 
+/* Laci filter di HP berada di dalam bar yang menempel (lapisan z-index 8), jadi Fesi tetap menimpa tombol Reset.
+   Sembunyikan selama laci terbuka. */
+:global(body:has(.catalogFilterShell.isOpen)) .root {
+  display: none;
+}
+
 /* ---------- peluncur (Fesi tertutup) ---------- */
 .launcher {
   position: relative;

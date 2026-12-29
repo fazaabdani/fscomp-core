@@ -9,6 +9,7 @@ import { brandOf } from "@/lib/catalog-image";
 import { getAppSettings, getCatalogAnnouncement } from "@/lib/app-settings";
 import { RECENT_SOLD_WINDOW_DAYS, RECENT_SOLD_WINDOW_LABEL, STORE_SOLD_CLAIM } from "@/lib/store-facts";
 import { getCatalogPageData, getRecentSoldUnitsCount, getPublishedTestimonials, pickFeaturedUnits } from "@/lib/catalog-page-data";
+import { getCurrentUser } from "@/lib/session";
 import { JsonLd } from "@/app/components/JsonLd";
 import { CATALOG_SEO_DESCRIPTION, CATALOG_SEO_TITLE, catalogJsonLd } from "@/lib/seo";
 import { CatalogFilterShell } from "./CatalogFilterShell";
@@ -782,7 +783,8 @@ function CatalogPageStyles() {
           gap: 8px;
           position: sticky;
           z-index: 8;
-          top: 8px;
+          /* Menempel di bawah header; tingginya diukur KatalogDynamics karena berbeda antara pembeli dan staf. */
+          top: calc(var(--catalog-header-h, 93px) + 6px);
         }
 
         .catalogMobileSearchBar {
@@ -1077,12 +1079,13 @@ function CatalogPageStyles() {
 }
 
 export default async function KatalogPage({ searchParams }: { searchParams?: Record<string, string | string[] | undefined> }) {
-  const [{ wiradesaUnits, kajenUnits, connected }, { catalogFeaturedEnabled }, recentSoldCount, announcement, testimonials] = await Promise.all([
+  const [{ wiradesaUnits, kajenUnits, connected }, { catalogFeaturedEnabled }, recentSoldCount, announcement, testimonials, currentUser] = await Promise.all([
     getCatalogPageData(),
     getAppSettings(),
     getRecentSoldUnitsCount(RECENT_SOLD_WINDOW_DAYS),
     getCatalogAnnouncement(),
-    getPublishedTestimonials()
+    getPublishedTestimonials(),
+    getCurrentUser()
   ]);
   const filters: CatalogFilters = {
     q: singleParam(searchParams?.q),
@@ -1403,7 +1406,7 @@ export default async function KatalogPage({ searchParams }: { searchParams?: Rec
           <span>dari {total} unit ready ditampilkan dalam satu halaman</span>
         </div>
         <div className="catalogShareBox">
-          <CopyWaButton text={catalogShareText(visibleUnits, filters, returnTo)} disabled={visibleUnits.length === 0} label="Copy list WA" />
+          {currentUser ? <CopyWaButton text={catalogShareText(visibleUnits, filters, returnTo)} disabled={visibleUnits.length === 0} label="Copy list WA" /> : null}
           <small>Filter: {activeFilterText(filters)} | Urutan: {sortLabel(filters.sort)}</small>
         </div>
         <nav className="catalogViewSwitch" aria-label="Pilihan tampilan katalog">

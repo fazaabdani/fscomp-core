@@ -894,7 +894,21 @@ html:is([data-theme="nyaman"], [data-theme="fscomp"]) .catalogViewSwitch a.activ
   }
 
   html:is([data-theme="nyaman"], [data-theme="fscomp"])[data-layout="sidebar"] .catalogFilterPanel {
-    grid-template-columns: repeat(3, minmax(0, 1fr));
+    grid-template-columns: repeat(4, minmax(0, 1fr));
+  }
+
+  /* Lebar kolom versi sidebar (satu baris penuh per pilihan) membuat susunan ini bolong-bolong; kembalikan satu kolom
+     per pilihan, kecuali pencarian yang dua kolom. Hasilnya tiga baris. */
+  html:is([data-theme="nyaman"], [data-theme="fscomp"])[data-layout="sidebar"] .catalogFilterPanel > * {
+    grid-column: auto;
+  }
+
+  html:is([data-theme="nyaman"], [data-theme="fscomp"])[data-layout="sidebar"] .catalogFilterPanel > :nth-child(1) {
+    grid-column: span 2;
+  }
+
+  html:is([data-theme="nyaman"], [data-theme="fscomp"])[data-layout="sidebar"] .catalogFilterPanel > :nth-child(12) {
+    align-self: end;
   }
 
   html:is([data-theme="nyaman"], [data-theme="fscomp"])[data-layout="sidebar"] .catalogFilterPanel::before,
