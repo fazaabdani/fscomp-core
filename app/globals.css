@@ -425,6 +425,61 @@ main {
   justify-content: flex-end;
 }
 
+.shareMenuWrap {
+  position: relative;
+}
+
+.shareMenu {
+  position: absolute;
+  top: calc(100% + 6px);
+  left: 0;
+  z-index: 40;
+  display: grid;
+  min-width: 240px;
+  padding: 6px;
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  background: #10263c;
+  box-shadow: 0 14px 36px rgba(0, 0, 0, 0.22);
+}
+
+html[data-theme="light"] .shareMenu {
+  background: #ffffff;
+}
+
+html[data-theme="elegant"] .shareMenu {
+  background: #fffaf0;
+}
+
+html:is([data-theme="nyaman"], [data-theme="fscomp"]) .shareMenu {
+  background: var(--nz-card);
+}
+
+/* Panel setelahnya menutupi menu (tiap panel punya lapisan sendiri), jadi hero dinaikkan selama menu terbuka. */
+.unitHero:has(.shareMenu) {
+  position: relative;
+  z-index: 30;
+}
+
+.shareMenu button {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 10px 12px;
+  border: 0;
+  border-radius: 7px;
+  background: transparent;
+  color: var(--ink);
+  font: inherit;
+  text-align: left;
+  white-space: nowrap;
+  cursor: pointer;
+}
+
+.shareMenu button:hover {
+  background: rgba(127, 127, 127, 0.14);
+}
+
 .statGrid,
 .statsGrid,
 .batchGrid,
