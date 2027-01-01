@@ -27,8 +27,8 @@ export function CatalogFilterShell({ activeCount, mobileSearch, children }: { ac
       {mobileSearch}
       <button className="catalogFilterMobileButton" type="button" onClick={() => setOpen(true)} aria-expanded={open}>
         <SlidersHorizontal size={18} />
-        <span>Filter &amp; Urutkan</span>
-        {activeCount > 0 ? <strong>{activeCount} aktif</strong> : null}
+        <span>Filter<span className="catalogFilterLong"> &amp; Urutkan</span></span>
+        {activeCount > 0 ? <strong>{activeCount}<span className="catalogFilterLong"> aktif</span></strong> : null}
       </button>
       <button className="catalogFilterBackdrop" type="button" aria-label="Tutup filter" onClick={() => setOpen(false)} />
       <div className="catalogFilterDrawer" role="dialog" aria-label="Filter dan urutkan katalog">

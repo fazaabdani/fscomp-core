@@ -1294,7 +1294,7 @@ export default async function KatalogPage({ searchParams }: { searchParams?: Rec
         mobileSearch={
           <form className="catalogMobileSearchBar" action="/katalog#produk-ready" role="search">
             <Search size={17} />
-            <input type="search" name="q" defaultValue={filters.q} placeholder="Cari laptop, model, spek..." aria-label="Cari produk" />
+            <input type="search" name="q" defaultValue={filters.q} placeholder="Cari laptop..." aria-label="Cari produk" />
             {filters.sort !== "unit" ? <input type="hidden" name="sort" value={filters.sort} /> : null}
             {filters.lokasi !== "semua" ? <input type="hidden" name="lokasi" value={filters.lokasi} /> : null}
             {filters.merek ? <input type="hidden" name="merek" value={filters.merek} /> : null}
@@ -1403,7 +1403,7 @@ export default async function KatalogPage({ searchParams }: { searchParams?: Rec
       <div className="catalogResultBar catalogReveal revealDelay1">
         <div className="catalogResultCount">
           <strong>{visibleUnits.length}</strong>
-          <span>dari {total} unit ready ditampilkan dalam satu halaman</span>
+          <span>dari {total} unit ready<span className="catalogResultNote"> ditampilkan dalam satu halaman</span></span>
         </div>
         <div className="catalogShareBox">
           {currentUser ? <CopyWaButton text={catalogShareText(visibleUnits, filters, returnTo)} disabled={visibleUnits.length === 0} label="Copy list WA" /> : null}
